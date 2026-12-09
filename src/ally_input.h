@@ -86,6 +86,10 @@ void MhwAllyFrameInputToInternal(const MhwAllyFrameInput& src, AllyFrameInput& d
 // P1.3 Input Recorder & FPS-Agnostic Replayer (.mha v1/v2 binary format)
 bool StartInputRecording();
 void StopInputRecording();
+bool StartInputReplayForSlot(LocalPlayerContext& ctx, bool resetCursor = true);
+void StopInputReplayForSlot(LocalPlayerContext& ctx);
+bool ConsumeReplayStartResetRequest(LocalPlayerContext& ctx);
+void GetInputRecorderStatusForSlot(const LocalPlayerContext& ctx, MhwAllyRecorderStatus& outStatus);
 bool StartInputReplay(bool resetCursor = true);
 void StopInputReplay();
 bool SaveInputRecording(const char* pathUtf8);

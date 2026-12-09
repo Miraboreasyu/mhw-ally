@@ -41,8 +41,12 @@ CALLER_TABLES_H = os.path.join(SRC_DIR, "caller_tables.h")
 GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
 
 # (display_name, rva, expected_bytes, hook_kind)
-# 117 hooks: 97 Trampoline and 20 DirectReplace.
+# 120 hooks: 100 Trampoline and 20 DirectReplace.
 PROLOGUES = [
+    ("sMhCamera::move", 0x1AC42F0, bytes.fromhex("48 8B C4 48 89 58 20 55 48 8D 68 B8 48 81 EC 40 01 00 00"), "Trampoline"),
+    ("sCamera::draw", 0x228E770, bytes.fromhex("48 89 5C 24 10 48 89 6C 24 18 56 41 54 41 55"), "Trampoline"),
+    ("PlMaster::readPadIntoVPad", 0x11A9C50, bytes.fromhex("48 8B C4 48 89 58 10 48 89 68 18 48 89 70 20"), "Trampoline"),
+
     (
         "sActBtn::move",
         0x1A42F50,
@@ -1273,7 +1277,7 @@ def main() -> int:
         print(f"[FAIL] Unclassified kRva* constants in engine_1523.h: {sorted(unaccounted)}")
         ok = False
 
-    # 1. Cross-check kRvaHook* set vs PROLOGUES (117 hooks)
+    # 1. Cross-check kRvaHook* set vs PROLOGUES (120 hooks)
     prologue_by_rva = {rva: (name, exp, kind) for name, rva, exp, kind in PROLOGUES}
     if len(prologue_by_rva) != len(PROLOGUES):
         print("[FAIL] Duplicate RVA inside PROLOGUES list")

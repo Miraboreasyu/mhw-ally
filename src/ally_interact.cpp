@@ -1140,7 +1140,7 @@ void RunAllySActBtnMove(LocalPlayerContext& ctx, void* sActBtn, FnVoidPtr_t orig
             // Native dispatch can enter the message handlers and take their locks.
             SimContextScope execScope(&ctx);
             std::optional<AllyHostMenuBlockScope> menuScope;
-            if (!frameInput.is_mirror) menuScope.emplace(false);
+            if (!frameInput.is_mirror && !IsSlotUsingLiveHostInput(ctx)) menuScope.emplace(false);
             origMove(sActBtn);
             selectedKind = borrowed.SelectedKind();
             ranNativeMove = true;

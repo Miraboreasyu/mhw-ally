@@ -140,7 +140,7 @@ void ResetAllyLocalState(LocalPlayerContext& ctx) {
     ctx.policy.pending_mirror_item_id = 0U;
     ctx.policy.pending_mirror_item_shortcut = 0U;
     ctx.policy.pending_mirror_item_frames = 0;
-    ResetMpMissTracer();
+    if (!g_players.AnyNonIdleAlly()) ResetMpMissTracer();
     ctx.ResetTelemetry();
 }
 
@@ -657,11 +657,17 @@ void SnapAllyCameraImmediate(void* ally, void* cam, float pitchDeg, float yawDeg
             bx + fx * 300.0f, by + fy * 300.0f, bz + fz * 300.0f, 0.0f);
 }
 
+void DefaultNonMirrorOffset(std::uint32_t slotId, float& outX, float& outZ) {
+    outX = slotId == 1U ? 150.0f : (slotId == 2U ? -150.0f : 0.0f);
+    outZ = slotId == 3U ? -150.0f : 0.0f;
+}
+
 void DespawnAllyMainThread(LocalPlayerContext& ctx, const char* reason) {
+    const auto prevState = ctx.identity.state.exchange(kStateIdle, std::memory_order_acq_rel);
+    g_focus.ClearIfSlot(ctx.identity.slot_id);
     void* pl   = ctx.identity.player.exchange(nullptr, std::memory_order_acq_rel);
     void* ctrl = ctx.identity.ctrl.exchange(nullptr, std::memory_order_acq_rel);
     void* cam  = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
-    const int32_t prevState = ctx.identity.state.exchange(kStateIdle, std::memory_order_acq_rel);
     ResetAllyLocalState(ctx);
 
     // Keep g_allyPlMasterVft attached so uPlayer::~uPlayer invokes Detour_AllyPlMasterDtor
@@ -684,7 +690,7 @@ void DespawnAllyMainThread(LocalPlayerContext& ctx, const char* reason) {
             EngineFn<FnSPlayerRemoveSlot_t>(g_base, kRvaFnSPlayerRemoveSlot)(sPl, ctx.identity.synthetic_steam_id);
             EngineFn<FnSPlayerRebuildList_t>(g_base, kRvaFnSPlayerRebuildGlobalList)(sPl);
         }
-        Logf("[ALLY] Despawned ally (reason=%s, prevState=%d, pl=%p).", reason, prevState, pl);
+        Logf("[ALLY] Despawned ally (slot=%u, reason=%s, prevState=%d, pl=%p).", ctx.identity.slot_id, reason, prevState, pl);
     }
 }
 
@@ -745,13 +751,14 @@ static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
         void* pl = ctx.identity.player.load(std::memory_order_acquire);
         void* regPl = FindRegisteredPlayerBySteamId(sPl, ctx.identity.synthetic_steam_id);
         if (!pl || regPl != pl || !IsUnitLive(pl)) {
-            Logf("[ALLY] Detected ally unit no longer live/registered (state=%d, pl=%p, reg=%p); resetting.",
-                 curState, pl, regPl);
+            ctx.identity.state.store(kStateIdle, std::memory_order_release);
+            g_focus.ClearIfSlot(ctx.identity.slot_id);
+            Logf("[ALLY] Detected ally unit no longer live/registered (slot=%u, state=%d, pl=%p, reg=%p); resetting.",
+                 ctx.identity.slot_id, curState, pl, regPl);
             ctx.identity.player.store(nullptr, std::memory_order_release);
             ctx.identity.ctrl.store(nullptr, std::memory_order_release);
             void* deadCam = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
             KillAllyCameraAndDummy(nullptr, deadCam, nullptr);
-            ctx.identity.state.store(kStateIdle, std::memory_order_release);
             ResetAllyLocalState(ctx);
             EngineFn<FnSPlayerRemoveSlot_t>(g_base, kRvaFnSPlayerRemoveSlot)(sPl, ctx.identity.synthetic_steam_id);
             EngineFn<FnSPlayerRebuildList_t>(g_base, kRvaFnSPlayerRebuildGlobalList)(sPl);
@@ -790,8 +797,12 @@ static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
         void* pl = ctx.identity.player.load(std::memory_order_acquire);
         if (pl && IsUnitLive(pl)) {
             const bool mirror = IsEffectiveMirrorMode(ctx);
-            const float ox = mirror ? ctx.policy.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
-            const float oz = mirror ? ctx.policy.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
+            float ox, oz;
+            DefaultNonMirrorOffset(ctx.identity.slot_id, ox, oz);
+            if (mirror) {
+                ox = ctx.policy.mirror_offset_x.load(std::memory_order_relaxed);
+                oz = ctx.policy.mirror_offset_z.load(std::memory_order_relaxed);
+            }
             TeleportAllyToHost(pl, ox, oz);
         }
     }
@@ -810,7 +821,7 @@ static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
             Logf("[ALLY] Spawn aborted: mainPlayer unavailable.");
             return;
         }
-        if (CRefAt<std::uint64_t>(mainPl, kOffUPlayerSteamId) == ctx.identity.synthetic_steam_id) {
+        if (g_players.IsSyntheticSteamId(CRefAt<std::uint64_t>(mainPl, kOffUPlayerSteamId))) {
             Logf("[ALLY] Spawn aborted: unexpected SteamId collision.");
             return;
         }
@@ -837,8 +848,8 @@ static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
         ctx.identity.ticket_wait_frames = 0;
         ctx.identity.spawn_area_id = GetCurrentAreaId(g_base);
         ctx.identity.state.store(kStateLoadingTickets, std::memory_order_release);
-        Logf("[ALLY] Spawn initiated: slot allocated & tickets submitted (memberIdx=%d, mainPl=%p, area=st%d).",
-             memberIdx, mainPl, GetCurrentAreaId(g_base));
+        Logf("[ALLY] Spawn initiated (slot=%u): slot allocated & tickets submitted (memberIdx=%d, mainPl=%p, area=st%d).",
+             ctx.identity.slot_id, memberIdx, mainPl, ctx.identity.spawn_area_id);
         return;
     }
 
@@ -905,8 +916,8 @@ static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
         // state 1->2 fade-out (uHuman::setSpecialFlag(3)) and sets pl+0x1261C/+0x12630 bit 2 immediately.
         EngineFn<FnUPlayerPostSetup_t>(g_base, kRvaFnUPlayerPostCreateSetup)(pl, 0U, true);
 
-        Logf("[ALLY] Created uPlayer=%p via addBottom(10) after %d ticket frames; waiting for init.",
-             pl, ctx.identity.ticket_wait_frames);
+        Logf("[ALLY] Created uPlayer=%p (slot=%u) via addBottom(10) after %d ticket frames; waiting for init.",
+             pl, ctx.identity.slot_id, ctx.identity.ticket_wait_frames);
     }
 }
 
@@ -1037,38 +1048,43 @@ void UpgradeAllyToPlMaster(LocalPlayerContext& ctx, void* pl) {
         return;
     }
 
-    const std::uintptr_t addrPreMove       = g_base + kRvaFnPlMasterVftPreMove;
-    const std::uintptr_t addrPostMove      = g_base + kRvaFnPlMasterVftPostMove;
-    const std::uintptr_t addrEndFrame      = g_base + kRvaFnPlMasterVftEndFrame;
-    const std::uintptr_t addrOnActionStart = g_base + kRvaFnPlMasterVftOnActionStart;
-    const std::uintptr_t addrOnActionEnd   = g_base + kRvaFnPlMasterVftOnActionEnd;
-    int preSlot = -1, postSlot = -1, endSlot = -1, startSlot = -1, stopSlot = -1;
+    if (!g_allyPlMasterVftReady.load(std::memory_order_acquire)) {
+        const std::uintptr_t addrPreMove       = g_base + kRvaFnPlMasterVftPreMove;
+        const std::uintptr_t addrPostMove      = g_base + kRvaFnPlMasterVftPostMove;
+        const std::uintptr_t addrEndFrame      = g_base + kRvaFnPlMasterVftEndFrame;
+        const std::uintptr_t addrOnActionStart = g_base + kRvaFnPlMasterVftOnActionStart;
+        const std::uintptr_t addrOnActionEnd   = g_base + kRvaFnPlMasterVftOnActionEnd;
+        int preSlot = -1, postSlot = -1, endSlot = -1, startSlot = -1, stopSlot = -1;
 
-    std::memcpy(g_allyPlMasterVft, origVft, sizeof(g_allyPlMasterVft));
-    SetOrigPlMasterDtor(origVft[0]);
-    g_allyPlMasterVft[0] = reinterpret_cast<void*>(&Detour_AllyPlMasterDtor);
-    for (int i = 1; i < 32; ++i) {
-        const auto fnAddr = reinterpret_cast<std::uintptr_t>(origVft[i]);
-        if (fnAddr == addrPreMove) {
-            g_allyPlMasterVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterUpdate);
-            preSlot = i;
-        } else if (fnAddr == addrPostMove) {
-            g_allyPlMasterVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterPostMove);
-            postSlot = i;
-        } else if (fnAddr == addrEndFrame) {
-            g_allyPlMasterVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterEndFrame);
-            endSlot = i;
-        } else if (fnAddr == addrOnActionStart) {
-            g_allyPlMasterVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterOnActionStart);
-            startSlot = i;
-        } else if (fnAddr == addrOnActionEnd) {
-            g_allyPlMasterVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterOnActionEnd);
-            stopSlot = i;
+        void* tmpVft[kPlMasterVftCloneCount];
+        std::memcpy(tmpVft, origVft, sizeof(tmpVft));
+        tmpVft[0] = reinterpret_cast<void*>(&Detour_AllyPlMasterDtor);
+        for (int i = 1; i < 32; ++i) {
+            const auto fnAddr = reinterpret_cast<std::uintptr_t>(origVft[i]);
+            if (fnAddr == addrPreMove) {
+                tmpVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterUpdate);
+                preSlot = i;
+            } else if (fnAddr == addrPostMove) {
+                tmpVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterPostMove);
+                postSlot = i;
+            } else if (fnAddr == addrEndFrame) {
+                tmpVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterEndFrame);
+                endSlot = i;
+            } else if (fnAddr == addrOnActionStart) {
+                tmpVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterOnActionStart);
+                startSlot = i;
+            } else if (fnAddr == addrOnActionEnd) {
+                tmpVft[i] = reinterpret_cast<void*>(&Detour_AllyPlMasterOnActionEnd);
+                stopSlot = i;
+            }
         }
-    }
-    if (preSlot < 0 || postSlot < 0 || endSlot < 0 || startSlot < 0 || stopSlot < 0) {
-        AbortPlMasterUpgrade(ctx, pl, ctrl, "PlMaster vtable slot scan incomplete");
-        return;
+        if (preSlot < 0 || postSlot < 0 || endSlot < 0 || startSlot < 0 || stopSlot < 0) {
+            AbortPlMasterUpgrade(ctx, pl, ctrl, "PlMaster vtable slot scan incomplete");
+            return;
+        }
+        std::memcpy(g_allyPlMasterVft, tmpVft, sizeof(g_allyPlMasterVft));
+        SetOrigPlMasterDtor(origVft[0]);
+        g_allyPlMasterVftReady.store(true, std::memory_order_release);
     }
 
     EngineFn<FnPlMasterSetPlayer_t>(g_base, kRvaFnPlMasterSetPlayer)(ctrl, pl);
@@ -1152,8 +1168,12 @@ void UpgradeAllyToPlMaster(LocalPlayerContext& ctx, void* pl) {
         reinterpret_cast<std::uint8_t*>(ctrl) + 0xA00U, actCtrl);
 
     const bool mirror = IsEffectiveMirrorMode(ctx);
-    const float ox = mirror ? ctx.policy.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
-    const float oz = mirror ? ctx.policy.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
+    float ox, oz;
+    DefaultNonMirrorOffset(ctx.identity.slot_id, ox, oz);
+    if (mirror) {
+        ox = ctx.policy.mirror_offset_x.load(std::memory_order_relaxed);
+        oz = ctx.policy.mirror_offset_z.load(std::memory_order_relaxed);
+    }
     TeleportAllyToHost(pl, ox, oz);
 
     // Populate ally's private Virtual Pouch (custom loadout pouch or host snapshot) & align initial ranged/slinger state
@@ -1229,8 +1249,8 @@ void UpgradeAllyToPlMaster(LocalPlayerContext& ctx, void* pl) {
     const char isHub = CRefAt<char>(pl, kOffUPlayerIsHubMode);
     void* sUnitDbg = ReadGlobalPtr(g_base, kRvaGlobalSMhUnit);
     const std::uint32_t l10Attr = sUnitDbg ? CRefAt<std::uint32_t>(sUnitDbg, kOffSMhUnitMoveLine10Attr) : 0U;
-    Logf("[ALLY] Ally ACTIVE! pl=%p ctrl=%p cam=%p camCtrl=%d (pre=%d, post=%d, end=%d, actStart=%d, actEnd=%d, isHub=%d, didIdle=%d, set=%d, id=%d, l10Attr=0x%X, tid=%lu).",
-         pl, ctrl, allyCam, camCtrlReady ? 1 : 0, preSlot, postSlot, endSlot, startSlot, stopSlot,
+    Logf("[ALLY] Ally ACTIVE! pl=%p ctrl=%p cam=%p camCtrl=%d (slot=%u, isHub=%d, didIdle=%d, set=%d, id=%d, l10Attr=0x%X, tid=%lu).",
+         pl, ctrl, allyCam, camCtrlReady ? 1 : 0, ctx.identity.slot_id,
          static_cast<int>(isHub), didIdle ? 1 : 0,
          CRefAt<int32_t>(pl, kOffUPlayerActionSet), CRefAt<int32_t>(pl, kOffUPlayerActionId),
          static_cast<unsigned>(l10Attr), static_cast<unsigned long>(GetCurrentThreadId()));
@@ -1245,12 +1265,14 @@ void TickAllyLifecyclePost(void* sPl) {
 }
 
 void DespawnAllAlliesMainThread(const char* reason) {
+    g_focus.ResetToHost();
     g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
         if (ctx.IsNonIdle()) DespawnAllyMainThread(ctx, reason);
     });
 }
 
 void RestoreAllAllyVtablesForUnload() {
+    g_focus.ResetToHost();
     g_players.ForEachAlly([](LocalPlayerContext& ctx) { RestoreAllyVtableForUnload(ctx); });
 }
 

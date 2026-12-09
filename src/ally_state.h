@@ -17,6 +17,7 @@ extern EngineConfig g_engine_cfg;
 extern EngineTelemetry g_engine_telemetry;
 extern bool g_saved_line10_mt_bit;
 extern void*             g_allyPlMasterVft[kPlMasterVftCloneCount];
+extern std::atomic<bool> g_allyPlMasterVftReady;
 
 extern HMODULE           g_self_mod;
 extern std::uintptr_t    g_base;

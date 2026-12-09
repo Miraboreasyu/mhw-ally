@@ -22,6 +22,7 @@ MhwOverlayTabHandle  g_ovl_tab  = MHW_OVERLAY_INVALID_HANDLE;
 std::atomic<bool>    g_ovl_acquired{false};
 
 // Render-thread-local UI scratch state (only accessed on DX rendering thread inside OnDrawAllyTab).
+std::uint32_t g_ui_selected_slot = kPrimaryAllySlotId;
 char  g_ui_rec_name[128] = "clip01";
 char  g_ui_rec_msg[128]  = "";
 float g_ui_replay_speed  = 1.0f;
@@ -133,15 +134,66 @@ const char* InteractKindName(std::int32_t kind) {
 }
 
 void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userData*/) {
-    auto& ally = g_players.PrimaryAlly();
     if (!ctx || !ctx->api || !ctx->api->ui) return;
     if (g_shutting_down.load(std::memory_order_acquire)) return;
     const MhwOverlayUiApi* ui = ctx->api->ui;
     const float uiScale = (ctx->display.uiScale > 0.5f) ? ctx->display.uiScale : 1.0f;
 
     const bool hooksOk = g_hooks_ok.load(std::memory_order_acquire);
+    constexpr MhwOvlVec2 buttonSize{0.0f, 0.0f};
+    constexpr const char* slots[] = {"Slot 1", "Slot 2", "Slot 3"};
+    for (std::uint32_t slot = kPrimaryAllySlotId; slot < kMaxLocalPlayers; ++slot) {
+        ui->BeginDisabled(slot == g_ui_selected_slot);
+        if (ui->Button(slots[slot - kPrimaryAllySlotId], buttonSize)) g_ui_selected_slot = slot;
+        ui->EndDisabled();
+        ui->SameLine(0.0f, 6.0f * uiScale);
+    }
+    ui->BeginDisabled(!hooksOk);
+    if (ui->Button("Spawn All", buttonSize)) {
+        g_players.ForEachAlly([](LocalPlayerContext& slot) {
+            if (!slot.IsNonIdle()) slot.identity.req_spawn.store(true, std::memory_order_release);
+        });
+    }
+    ui->SameLine(0.0f, 6.0f * uiScale);
+    if (ui->Button("Despawn All", buttonSize)) {
+        g_focus.ResetToHost();
+        g_players.ForEachAlly([](LocalPlayerContext& slot) {
+            slot.identity.req_spawn.store(false, std::memory_order_release);
+            slot.identity.req_despawn.store(true, std::memory_order_release);
+        });
+    }
+    ui->EndDisabled();
+
+    auto& ally = g_players.Slot(g_ui_selected_slot);
+    const auto controlSlot = g_focus.GetControlFocusContext()->identity.slot_id;
+    const auto viewSlot = g_focus.GetViewFocusContext()->identity.slot_id;
+    const auto focusPill = [&](const char* label) {
+        ui->StatusPill(label, MHW_OVL_COL32(24, 64, 96, 220), MHW_OVL_COL32(88, 184, 248, 255),
+                       MHW_OVL_COL32(210, 238, 255, 255));
+        ui->SameLine(0.0f, 6.0f * uiScale);
+    };
+    char focusLabel[40];
+    if (controlSlot == kHostSlotId && viewSlot == kHostSlotId) focusPill("FOCUS: HOST");
+    if (controlSlot != kHostSlotId) {
+        std::snprintf(focusLabel, sizeof(focusLabel), "CONTROL: SLOT %u", controlSlot);
+        focusPill(focusLabel);
+    }
+    if (viewSlot != kHostSlotId) {
+        std::snprintf(focusLabel, sizeof(focusLabel), "VIEW: SLOT %u", viewSlot);
+        focusPill(focusLabel);
+    }
+    ui->BeginDisabled(!ally.IsActive());
+    std::snprintf(focusLabel, sizeof(focusLabel), "Takeover Slot %u", g_ui_selected_slot);
+    if (ui->Button(focusLabel, buttonSize)) g_focus.SetFocusSlot(g_ui_selected_slot);
+    ui->SameLine(0.0f, 6.0f * uiScale);
+    std::snprintf(focusLabel, sizeof(focusLabel), "Spectate Slot %u", g_ui_selected_slot);
+    if (ui->Button(focusLabel, buttonSize)) g_focus.SetViewFocusSlot(g_ui_selected_slot);
+    ui->EndDisabled();
+    ui->SameLine(0.0f, 6.0f * uiScale);
+    if (ui->Button("Return to Host", buttonSize)) g_focus.ResetToHost();
+
     const std::int32_t state = ally.identity.state.load(std::memory_order_acquire);
-    const bool hasExtApi = HasExternalInputProvider();
+    const bool hasExtApi = g_ui_selected_slot == kPrimaryAllySlotId && HasExternalInputProvider();
 
     MhwAllyObservation obs{};
     const bool hasObs = ally.obs.CopyLatestObservation(obs);
@@ -180,7 +232,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
 
     ui->SameLine(0.0f, 8.0f * uiScale);
     char hdr[112];
-    std::snprintf(hdr, sizeof(hdr), "Area: st%d  |  Zero-Latency PlMaster v0.4.1 (AI / Replay / C11 ABI)", areaId);
+    std::snprintf(hdr, sizeof(hdr), "Area: st%d  |  v0.7.0 (Multi-Context[4] / Focus / Gamepad)", areaId);
     ui->Text(hdr);
 
     // ---- Lifecycle ----
@@ -216,22 +268,26 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     // ---- Control Mode ----
     ui->SeparatorText("Control Mode");
     std::int32_t mode = ally.policy.mode.load(std::memory_order_relaxed);
-    if (mode < kModeStandby || mode > kModeReplay) {
+    if (mode < kModeStandby || mode > kModeGamepad) {
         mode = kModeMirror;
     }
-    static const char* const kModes[4] = {
-        "Standby (Idle)",
-        "Basic Move (Local World XZ)",
-        "Follow + 100% Input Mirror",
-        "Recorded Replay (.mha)"
+    static const char* const kModes[] = {
+        "Standby", "Basic Move", "Mirror Host", "Recorded Replay", "Direct Gamepad (2P+)"
     };
     ui->SetNextItemWidth(260.0f * uiScale);
-    if (ui->Combo("Mode###ctrl_mode", &mode, kModes, 4)) {
+    if (ui->Combo("Mode###ctrl_mode", &mode, kModes, 5)) {
         ally.policy.mode.store(mode, std::memory_order_relaxed);
     }
     if (hasExtApi) {
         ui->SameLine(0.0f, 8.0f * uiScale);
         ui->TextColored(MHW_OVL_COL32(120, 210, 255, 255), "(Overridden by External C11 Provider)");
+    }
+
+    if (mode == kModeGamepad) {
+        auto padIndex = ally.input.gamepad_index.load(std::memory_order_relaxed);
+        if (ui->SliderInt("Pad Index (0..3)", &padIndex, 0, 3, "%d")) {
+            ally.input.gamepad_index.store(padIndex, std::memory_order_relaxed);
+        }
     }
 
     if (mode == kModeMirror) {
@@ -333,7 +389,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
 
     // ---- Input Recorder & Replayer (.mha) ----
     MhwAllyRecorderStatus rec{};
-    GetInputRecorderStatus(rec);
+    GetInputRecorderStatusForSlot(ally, rec);
     g_ui_replay_speed = (rec.playbackSpeed > 0.01f) ? rec.playbackSpeed : 1.0f;
     g_ui_replay_loop  = (rec.loopEnabled != 0U);
     g_ui_replay_align = (rec.alignStartPos != 0U);
@@ -379,15 +435,14 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
             ui->BeginDisabled(isRecording || rec.sampleCount == 0U);
             if (ui->Button("Start Replay###rep_start", MhwOvlVec2{0.0f, 0.0f})) {
                 SetReplayOptions(g_ui_replay_speed, g_ui_replay_loop, g_ui_replay_align);
-                if (StartInputReplay(true)) {
-                    ally.policy.mode.store(kModeReplay, std::memory_order_relaxed);
+                if (StartInputReplayForSlot(ally, true)) {
                     std::snprintf(g_ui_rec_msg, sizeof(g_ui_rec_msg), "Replay started.");
                 }
             }
             ui->EndDisabled();
         } else {
             if (ui->Button("Stop Replay###rep_stop", MhwOvlVec2{0.0f, 0.0f})) {
-                StopInputReplay();
+                StopInputReplayForSlot(ally);
                 std::snprintf(g_ui_rec_msg, sizeof(g_ui_rec_msg), "Replay stopped.");
             }
         }

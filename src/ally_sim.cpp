@@ -1,6 +1,7 @@
 #include "ally_sim.h"
 
 #include "ally_input.h"
+#include "ally_lifecycle.h"
 #include "ally_interact.h"
 #include "ally_pouch.h"
 #include "ally_state.h"
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 namespace mhw_ally {
@@ -118,8 +120,12 @@ void ReviveAllyInPlace(LocalPlayerContext& ctx, void* ctrl, void* ally, void* ma
 
     if (mainPl && mainPl != ally && IsUnitLive(mainPl)) {
         const bool mirror = IsEffectiveMirrorMode(ctx);
-        const float ox = mirror ? ctx.policy.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
-        const float oz = mirror ? ctx.policy.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
+        float ox, oz;
+        DefaultNonMirrorOffset(ctx.identity.slot_id, ox, oz);
+        if (mirror) {
+            ox = ctx.policy.mirror_offset_x.load(std::memory_order_relaxed);
+            oz = ctx.policy.mirror_offset_z.load(std::memory_order_relaxed);
+        }
         const float pos[3] = {
             CRefAt<float>(mainPl, kOffUPlayerPos + 0) + ox,
             CRefAt<float>(mainPl, kOffUPlayerPos + 4),
@@ -1198,6 +1204,10 @@ void FeedAllyCommandControllerInput(LocalPlayerContext& ctx, void* cmdCtrl, cons
     }
 
     SimContextScope execScope(&ctx);
+    if (IsSlotUsingLiveHostInput(ctx)) {
+        update(cmdCtrl);
+        return;
+    }
     AllyCmdCtrlHostScope cmdHostScope;
     VirtualCamSimScope vcamScope(
         in.cam_rel != 0U && in.has_virtual_cam && !in.use_host_aim &&
@@ -1208,9 +1218,11 @@ void FeedAllyCommandControllerInput(LocalPlayerContext& ctx, void* cmdCtrl, cons
 
 class AllyPostMoveHostScope {
 public:
-    AllyPostMoveHostScope()
+    explicit AllyPostMoveHostScope(bool liveHostInput)
         : sPlayer_(ReadGlobalPtr(g_base, kRvaGlobalSPlayer)),
-          mountStamHud_(sPlayer_ ? CRefAt<float>(sPlayer_, kOffSPlayerMountStamHud) : 0.0f) {}
+          mountStamHud_(sPlayer_ ? CRefAt<float>(sPlayer_, kOffSPlayerMountStamHud) : 0.0f) {
+        if (!liveHostInput) menuBlockScope_.emplace(false);
+    }
 
     ~AllyPostMoveHostScope() {
         if (sPlayer_) {
@@ -1219,7 +1231,7 @@ public:
     }
 
 private:
-    AllyHostMenuBlockScope menuBlockScope_{false};
+    std::optional<AllyHostMenuBlockScope> menuBlockScope_;
     void* const sPlayer_;
     const float mountStamHud_;
 };
@@ -1238,7 +1250,8 @@ void InvokeAllyNativeToggleAim(LocalPlayerContext& ctx, void* ctrl, void* ally, 
 
     SimContextScope execScope(&ctx);
     // Keep the Ally's aim latch independent of host menus.
-    AllyHostMenuBlockScope menuBlockScope(true);
+    std::optional<AllyHostMenuBlockScope> menuBlockScope;
+    if (!IsSlotUsingLiveHostInput(ctx)) menuBlockScope.emplace(true);
     EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterToggleAim)(ctrl);
 }
 
@@ -2425,7 +2438,7 @@ void* __fastcall Detour_AllyPlMasterDtor(void* ctrl, std::uint64_t flags) {
 static AllyFrameInput BuildAllyFrameInput(LocalPlayerContext& ctx, void* ctrl, void* ally,
                                           void* mainPl, void* mainCtrl,
                                           std::int32_t mode, float dt, float timelineDt,
-                                          bool isDead, bool pulseActive) {
+                                          bool isDead, bool pulseActive, bool liveHostInput) {
     void* cmdCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCmdCtrl;
     AllyInputContext inputCtx{};
     inputCtx.ctx          = &ctx;
@@ -2438,7 +2451,7 @@ static AllyFrameInput BuildAllyFrameInput(LocalPlayerContext& ctx, void* ctrl, v
     inputCtx.pulse_active = pulseActive;
 
     // P1.4: Refresh Ally self-observation right before invoking an external C11 AI/TAS callback.
-    if (ctx.identity.slot_id == kPrimaryAllySlotId && HasExternalInputProvider()) {
+    if (!liveHostInput && ctx.identity.slot_id == kPrimaryAllySlotId && HasExternalInputProvider()) {
         MhwAllySelfObs freshSelf{};
         if (SafeCaptureSelfObsImpl(ctx, ally, ctrl, &freshSelf)) {
             ctx.obs.PublishSelfObservation(
@@ -2446,12 +2459,30 @@ static AllyFrameInput BuildAllyFrameInput(LocalPlayerContext& ctx, void* ctrl, v
         }
     }
 
-    if (ctx.identity.slot_id == kPrimaryAllySlotId && ConsumeReplayStartResetRequest()) {
+    if (!liveHostInput && ConsumeReplayStartResetRequest(ctx)) {
         ResetAllyReplayTransientState(ctx, ctrl, ally, cmdCtrl);
     }
 
     AllyFrameInput in{};
-    SampleAllyInput(mode, inputCtx, in);
+    if (liveHostInput) {
+        SimContextScope scope(&ctx);
+        InvokeOrigPlMasterReadPad(ctrl);
+        in.vpad_bits = CRefAt<std::uint64_t>(ctrl, kOffPlMasterVPadBits);
+        in.lx = CRefAt<float>(ctrl, kOffPlMasterVPadLStickX);
+        in.ly = CRefAt<float>(ctrl, kOffPlMasterVPadLStickY);
+        in.rx = CRefAt<float>(ctrl, kOffPlMasterVPadRStickX);
+        in.ry = CRefAt<float>(ctrl, kOffPlMasterVPadRStickY);
+        in.cam_rel = CRefAt<std::uint8_t>(ctrl, kOffPlMasterCamRelative);
+        in.menu_block_9f1 = CRefAt<std::uint8_t>(ctrl, 0x9F1U);
+        in.allow_ctrl_9f2 = CRefAt<std::uint8_t>(ctrl, 0x9F2U);
+        in.menu_9f8 = CRefAt<std::uint8_t>(ctrl, 0x9F8U);
+        in.menu_block_4baa = CRefAt<std::uint8_t>(ctrl, 0x4BAAU);
+        in.auto_sheathe_enabled = ctx.policy.allow_auto_sheathe.load(std::memory_order_relaxed);
+        ctx.input.driver_kind.store(static_cast<std::int32_t>(PlayerDriverKind::LiveHostInput),
+                                    std::memory_order_relaxed);
+    } else {
+        SampleAllyInput(mode, inputCtx, in);
+    }
 
     if (pulseActive) {
         in.vpad_bits |= (1ULL << static_cast<std::uint32_t>(ctx.input.active_pulse_bit));
@@ -2586,8 +2617,9 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
          ctx.input.active_pulse_bit >= 0 && ctx.input.active_pulse_bit < 46);
 
     void* cmdCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCmdCtrl;
+    const bool liveHostInput = !isDead && IsSlotUsingLiveHostInput(ctx);
     const AllyFrameInput in = BuildAllyFrameInput(ctx, ctrl, ally, mainPl, mainCtrl,
-                                                mode, dt, timelineDt, isDead, pulseActive);
+                                                mode, dt, timelineDt, isDead, pulseActive, liveHostInput);
 
     MhwAllyControlProfile ctrlProf{};
     const MhwAllyControlProfile* ctrlProfPtr = nullptr;
@@ -2598,21 +2630,23 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
         }
     }
 
-    RefAt<std::uint64_t>(ctrl, kOffPlMasterVPadBits)   = in.vpad_bits;
-    RefAt<float>(ctrl, kOffPlMasterVPadLStickX)        = in.lx;
-    RefAt<float>(ctrl, kOffPlMasterVPadLStickY)        = in.ly;
-    RefAt<float>(ctrl, kOffPlMasterVPadRStickX)        = in.rx;
-    RefAt<float>(ctrl, kOffPlMasterVPadRStickY)        = in.ry;
-    RefAt<std::uint8_t>(ctrl, kOffPlMasterCamRelative) = in.cam_rel;
-    RefAt<std::uint8_t>(ctrl, 0x9F1U)                  = in.menu_block_9f1;
-    RefAt<std::uint8_t>(ctrl, 0x9F2U)                  = in.allow_ctrl_9f2;
-    if (in.is_mirror) {
-        RefAt<std::uint8_t>(ctrl, 0x4BAAU) = in.menu_block_4baa;
-    } else {
-        RefAt<std::uint8_t>(ctrl, 0x4BAAU) = 0U;
-    }
-    if (in.menu_9f8 != 0U) {
-        RefAt<std::uint8_t>(ctrl, 0x9F8U) = in.menu_9f8;
+    if (!liveHostInput) {
+        RefAt<std::uint64_t>(ctrl, kOffPlMasterVPadBits)   = in.vpad_bits;
+        RefAt<float>(ctrl, kOffPlMasterVPadLStickX)        = in.lx;
+        RefAt<float>(ctrl, kOffPlMasterVPadLStickY)        = in.ly;
+        RefAt<float>(ctrl, kOffPlMasterVPadRStickX)        = in.rx;
+        RefAt<float>(ctrl, kOffPlMasterVPadRStickY)        = in.ry;
+        RefAt<std::uint8_t>(ctrl, kOffPlMasterCamRelative) = in.cam_rel;
+        RefAt<std::uint8_t>(ctrl, 0x9F1U)                  = in.menu_block_9f1;
+        RefAt<std::uint8_t>(ctrl, 0x9F2U)                  = in.allow_ctrl_9f2;
+        if (in.is_mirror) {
+            RefAt<std::uint8_t>(ctrl, 0x4BAAU) = in.menu_block_4baa;
+        } else {
+            RefAt<std::uint8_t>(ctrl, 0x4BAAU) = 0U;
+        }
+        if (in.menu_9f8 != 0U) {
+            RefAt<std::uint8_t>(ctrl, 0x9F8U) = in.menu_9f8;
+        }
     }
 
     const bool hasLiveCam = HasLiveAllyCamera(ctx);
@@ -2847,7 +2881,7 @@ void __fastcall Detour_AllyPlMasterPostMove(void* ctrl) {
                                   ((CRefAt<std::uint32_t>(ally, 0x89A8U) >> 14) & 1U) == 0U;
     if (HasLiveAllyCamera(ctx)) {
         SimContextScope execScope(&ctx);
-        AllyPostMoveHostScope hostScope;
+        AllyPostMoveHostScope hostScope(IsSlotUsingLiveHostInput(ctx));
         EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterVftPostMove)(ctrl);
     }
 
@@ -2964,9 +2998,10 @@ void RunAllyPostLateMove(LocalPlayerContext& ctx, void* ally) {
     if (HasLiveAllyCamera(ctx)) {
         SimContextScope execScope(&ctx);
         RefAt<std::uint8_t>(ally, kOffUPlayerRumbleFlag) = 1U;
-        std::memset(
-            reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
-            0, 0x28U);
+        if (!IsSlotUsingLiveHostInput(ctx)) {
+            std::memset(static_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
+                        0, 0x28U);
+        }
         EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlCamCtrlMove)(
             reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl);
     }

@@ -506,6 +506,35 @@ LocalPlayerContext* FocusState::GetControlFocusContext() const noexcept {
     return ResolveFocus(GetControlFocusSlot());
 }
 
+bool FocusState::IsViewingAlly() const noexcept {
+    return GetViewFocusContext() != &g_players.Host();
+}
+
+bool FocusState::IsControllingAlly() const noexcept {
+    return GetControlFocusContext() != &g_players.Host();
+}
+
+void FocusState::ClearIfSlot(std::uint32_t slotId) noexcept {
+    auto expected = slotId;
+    view_focus_slot.compare_exchange_strong(expected, kHostSlotId);
+    expected = slotId;
+    control_focus_slot.compare_exchange_strong(expected, kHostSlotId);
+}
+
+void FocusState::ResetToHost() noexcept {
+    SetFocusSlot(kHostSlotId);
+}
+
+bool IsSlotUsingLiveHostInput(const LocalPlayerContext& ctx) noexcept {
+    return !ctx.IsHost() && ctx.IsActive() && g_focus.GetControlFocusSlot() == ctx.identity.slot_id;
+}
+
+bool IsSuppressingHostInput() noexcept {
+    if (sim.depth == 0U) return false;
+    const auto& frame = sim.stack[sim.depth - 1U];
+    return frame.ctx->IsHost() && (frame.flags & kSimFlagSuppressHostInput) != 0U;
+}
+
 LocalPlayerContext* CurrentSimContext() noexcept {
     return sim.depth ? sim.stack[sim.depth - 1U].ctx : sim.move_ctx;
 }

@@ -353,6 +353,9 @@ constexpr std::uintptr_t kRvaHookSMhCamAddShake           = 0x1AC5010U; // uint3
 constexpr std::uintptr_t kRvaHookUMhCameraMove            = 0x1FA11A0U; // void(void* uMhCam) (15B clean; vtable MoveLine 0x10)
 
 // Foundation Batch 1 virtual pad reads and native PlMaster side-effect isolation
+constexpr std::uintptr_t kRvaHookSMhCameraMove = 0x1AC42F0U;
+constexpr std::uintptr_t kRvaHookSCameraDraw = 0x228E770U;
+constexpr std::uintptr_t kRvaHookPlMasterReadPad = 0x11A9C50U;
 constexpr std::uintptr_t kRvaHookSMhPadGetStickMag        = 0x1B15C90U;
 constexpr std::uintptr_t kRvaHookSMhPadGetStickX          = 0x1B15DA0U;
 constexpr std::uintptr_t kRvaHookSMhPadGetStickY          = 0x1B15E70U;
@@ -787,6 +790,7 @@ using FnSMhNetworkDispatchPkt_t     = void(__fastcall*)(void* sNet, void* pkt, s
 using FnSPlayerEndStick_t           = void(__fastcall*)(void* sPl, void* shell, std::uint8_t flag);
 using FnSMhPadRumbleA_t             = void(__fastcall*)(void* sPad, std::uint32_t p2, std::uint32_t p3);
 using FnSMhPadRumbleB_t             = void(__fastcall*)(void* sPad, void* p2);
+using FnSCameraDraw_t = void(__fastcall*)(void* sCam, void* drawCtx, void* viewCtx, std::uint32_t passIdx);
 using FnSMhPadGetStick_t            = float(__fastcall*)(void* sPad, std::int32_t stickIdx, std::int32_t padIdx);
 using FnSMhPadIsRawBtn_t            = std::uint8_t(__fastcall*)(void* sPad, std::int32_t layerIdx,
                                                              std::uint32_t rawBitMask, std::int32_t padIdx);

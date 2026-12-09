@@ -20,6 +20,16 @@ namespace mhw_ally {
 namespace {
 
 // Verified 15.23 prologues. Trampolines copy only instructions without RIP-relative operands.
+constexpr std::uint8_t kPrologueSMhCameraMove[19] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x55, 0x48, 0x8D, 0x68, 0xB8, 0x48, 0x81, 0xEC, 0x40, 0x01, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSCameraDraw[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x41, 0x54, 0x41, 0x55
+};
+constexpr std::uint8_t kProloguePlMasterReadPad[15] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x68, 0x18, 0x48, 0x89, 0x70, 0x20
+};
+
 constexpr std::uint8_t kPrologueSPlayerTick[15] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x68, 0x10, 0x48, 0x89, 0x70, 0x18
 };
@@ -556,6 +566,13 @@ FnVoidPtr_t               g_orig_uwp10_move                  = nullptr;
 FnVoidPtr_t               g_orig_uwp10_insect_move           = nullptr;
 FnSMhNetworkDispatchPkt_t g_orig_smhnetwork_dispatch_packet  = nullptr;
 FnSPlayerEndStick_t       g_orig_splayer_end_stick_shell     = nullptr;
+InlineHook g_hk_smhcamera_move;
+FnVoidPtr_t g_orig_smhcamera_move = nullptr;
+InlineHook g_hk_scamera_draw;
+FnSCameraDraw_t g_orig_scamera_draw = nullptr;
+InlineHook g_hk_plmaster_read_pad;
+FnVoidPtr_t g_orig_plmaster_read_pad = nullptr;
+
 FnSMhPadRumbleA_t         g_orig_smhpad_rumble_a             = nullptr;
 FnSMhPadRumbleB_t         g_orig_smhpad_rumble_b             = nullptr;
 FnSMhGuiNotify_t          g_orig_smhgui_notify               = nullptr;
@@ -672,10 +689,20 @@ void __fastcall Detour_UPlayerInit(void* pl) {
     if (auto* ctx = g_players.FindAllyByPlayer(pl)) UpgradeAllyToPlMaster(*ctx, pl);
 }
 
+LocalPlayerContext* VirtualInputContext() {
+    auto* slot = CurrentAllyContext();
+    return slot && !IsSlotUsingLiveHostInput(*slot) ? slot : nullptr;
+}
+
+std::uint32_t HostInputFlags() {
+    return g_focus.IsControllingAlly() ? kSimFlagSuppressHostInput : kSimFlagNone;
+}
+
 void __fastcall Detour_UPlayerMove(void* pl) {
     DetourActiveGuard guard;
     auto* ctx = g_players.FindActiveAllyByPlayer(pl);
-    SimContextScope execScope(ctx);
+    const auto flags = ctx ? kSimFlagNone : HostInputFlags();
+    SimContextScope execScope(flags ? &g_players.Host() : ctx, flags);
     g_orig_uplayer_move(pl);
     if (!ctx && !g_shutting_down.load(std::memory_order_acquire) &&
         IsInputRecordingActive() && pl && IsUnitLive(pl)) {
@@ -698,7 +725,8 @@ void __fastcall Detour_UPlayerLateMove(void* pl) {
     DetourActiveGuard guard;
     auto* ctx = g_players.FindActiveAllyByPlayer(pl);
     {
-        SimContextScope execScope(ctx);
+        const auto flags = ctx ? kSimFlagNone : HostInputFlags();
+        SimContextScope execScope(flags ? &g_players.Host() : ctx, flags);
         g_orig_uplayer_late_move(pl);
     }
     if (auto* slot = g_players.FindAllyByPlayer(pl)) RunAllyPostLateMove(*slot, pl);
@@ -1008,6 +1036,14 @@ void __fastcall Detour_ALobbyFinalize(void* aLobby) {
 
 void __fastcall Detour_RequestGesture(void* pl, std::uint32_t gestureId, std::uint8_t subFlag) {
     DetourActiveGuard guard;
+    if (pl && !g_players.FindAllyByPlayer(pl) && !g_shutting_down.load(std::memory_order_acquire)) {
+        auto* focus = g_focus.GetControlFocusContext();
+        if (!focus->IsHost() && IsHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer), pl)) {
+            SimContextScope scope(focus);
+            g_orig_request_gesture(focus->identity.player.load(std::memory_order_acquire), gestureId, subFlag);
+            return;
+        }
+    }
     g_orig_request_gesture(pl, gestureId, subFlag);
     if (!pl || g_shutting_down.load(std::memory_order_acquire)) return;
     // Skip internal PlMaster::preMove auto-sheathe gesture replays (ctrl+0x1388 == 2);
@@ -1039,6 +1075,22 @@ void __fastcall Detour_RequestGesture(void* pl, std::uint32_t gestureId, std::ui
 
 void __fastcall Detour_RequestItem(void* ctrl, std::uint32_t itemId) {
     DetourActiveGuard guard;
+    if (ctrl && !g_players.FindAllyByCtrl(ctrl) && !g_shutting_down.load(std::memory_order_acquire)) {
+        auto* focus = g_focus.GetControlFocusContext();
+        if (!focus->IsHost()) {
+            void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
+            void* host = sPl ? GetHostMainPlayer(sPl) : nullptr;
+            if (host && CRefAt<void*>(host, kOffUPlayerHmCtrl) == ctrl) {
+                if (itemId != 0U && !IsHostOnlyItemId(itemId)) {
+                    void* allyCtrl = focus->identity.ctrl.load(std::memory_order_acquire);
+                    SimContextScope scope(focus);
+                    RefAt<std::uint8_t>(allyCtrl, 0x138DU) = CRefAt<std::uint8_t>(ctrl, 0x138DU);
+                    g_orig_request_item(allyCtrl, itemId);
+                }
+                return;
+            }
+        }
+    }
     g_orig_request_item(ctrl, itemId);
     if (!ctrl || itemId == 0U || g_shutting_down.load(std::memory_order_acquire)) return;
 
@@ -1336,7 +1388,11 @@ void __fastcall Detour_CBtnMsgCancelSlot1(void* btnMsg) {
 
 void __fastcall Detour_SActBtnMove(void* sActBtn) {
     DetourActiveGuard guard;
-    g_orig_sactbtn_move(sActBtn);
+    {
+        const auto flags = HostInputFlags();
+        SimContextScope hostScope(flags ? &g_players.Host() : nullptr, flags);
+        g_orig_sactbtn_move(sActBtn);
+    }
     g_players.ForEachActiveAlly([&](LocalPlayerContext& ctx) {
         RunAllySActBtnMove(ctx, sActBtn, g_orig_sactbtn_move);
     });
@@ -1379,7 +1435,7 @@ void __fastcall Detour_SMhGuiActBtnCycleIcon(void* sGui, std::uint32_t dir) {
 
 std::uint8_t __fastcall Detour_SInputActBtnCycle(std::uint32_t actionIdx) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return 0U;
+    if (IsSuppressingHostInput() || VirtualInputContext()) return 0U;
     if (void* sPad = ReadGlobalPtr(g_base, kRvaGlobalSMhPad)) {
         if (EngineFn<FnSMhPadIsAction_t>(g_base, kRvaFnSMhPadIsActionTrig)(sPad, actionIdx, 0) != 0U) return 1U;
     }
@@ -1457,13 +1513,15 @@ void __fastcall Detour_SPlayerEndStickShell(void* sPl, void* shell, std::uint8_t
 
 void __fastcall Detour_SMhPadRumbleA(void* sPad, std::uint32_t p2, std::uint32_t p3) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    const auto* focus = g_focus.GetControlFocusContext();
+    if (CurrentAllyContext() != (focus->IsHost() ? nullptr : focus)) return;
     g_orig_smhpad_rumble_a(sPad, p2, p3);
 }
 
 void __fastcall Detour_SMhPadRumbleB(void* sPad, void* p2) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    const auto* focus = g_focus.GetControlFocusContext();
+    if (CurrentAllyContext() != (focus->IsHost() ? nullptr : focus)) return;
     g_orig_smhpad_rumble_b(sPad, p2);
 }
 
@@ -1770,7 +1828,7 @@ void __fastcall Detour_PlCamCtrlUpdateAutoTarget(void* camCtrl) {
 
 float* __fastcall Detour_PlCamCtrlReadMouseDelta(void* camCtrl, float* outVec2) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) {
+    if (IsSuppressingHostInput() || VirtualInputContext()) {
         if (camCtrl) {
             std::memset(reinterpret_cast<std::uint8_t*>(camCtrl) + kOffPlCamCtrlMouseStart, 0, 0x28U);
         }
@@ -1801,10 +1859,66 @@ void __fastcall Detour_SMhCamClearAllShakes(void* sMhCam) {
 
 std::uint32_t __fastcall Detour_SMhCamAddShake(void* sMhCam, const void* param, const float* pos) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) {
-        return 0xFFFFFFFFU;
-    }
+    const auto* focus = g_focus.GetViewFocusContext();
+    if (CurrentAllyContext() != (focus->IsHost() ? nullptr : focus)) return 0xFFFFFFFFU;
     return g_orig_smhcam_add_shake(sMhCam, param, pos);
+}
+
+class ScopedViewportCameraSwap {
+public:
+    explicit ScopedViewportCameraSwap(void* sCam) {
+        if (g_shutting_down.load(std::memory_order_acquire) || GetEventDemoState(g_base) >= 2U) return;
+        const auto* focus = g_focus.GetViewFocusContext();
+        if (focus->IsHost() || !focus->IsActive()) return;
+
+        void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
+        void* host = sPl ? GetHostMainPlayer(sPl) : nullptr;
+        if (!host) return;
+        auto& active = RefAt<void*>(sCam, kOffSMhCameraActive);
+        void* hostCam = CRefAt<void*>(host, kOffUPlayerCamera);
+        void* allyCam = focus->identity.cam.load(std::memory_order_acquire);
+        if (!hostCam || active != hostCam || allyCam == active || !IsUnitLive(allyCam) || !IsUMhCameraDti(allyCam)) return;
+        active_ = &active;
+        original_ = active;
+        active = allyCam;
+    }
+
+    ~ScopedViewportCameraSwap() {
+        if (active_) *active_ = original_;
+    }
+
+    ScopedViewportCameraSwap(const ScopedViewportCameraSwap&) = delete;
+    ScopedViewportCameraSwap& operator=(const ScopedViewportCameraSwap&) = delete;
+
+private:
+    void** active_ = nullptr;
+    void* original_ = nullptr;
+};
+
+void __fastcall Detour_SMhCameraMove(void* sMhCam) {
+    DetourActiveGuard guard;
+    ScopedViewportCameraSwap swap(sMhCam);
+    g_orig_smhcamera_move(sMhCam);
+}
+
+void __fastcall Detour_SCameraDraw(void* sCam, void* drawCtx, void* viewCtx, std::uint32_t passIdx) {
+    DetourActiveGuard guard;
+    ScopedViewportCameraSwap swap(sCam);
+    g_orig_scamera_draw(sCam, drawCtx, viewCtx, passIdx);
+}
+
+void __fastcall Detour_PlMasterReadPad(void* ctrl) {
+    DetourActiveGuard guard;
+    if (ctrl && !g_players.FindAllyByCtrl(ctrl) && g_focus.IsControllingAlly()) {
+        RefAt<std::uint64_t>(ctrl, kOffPlMasterVPadBits) = 0ULL;
+        RefAt<float>(ctrl, kOffPlMasterVPadLStickX) = 0.0f;
+        RefAt<float>(ctrl, kOffPlMasterVPadLStickY) = 0.0f;
+        RefAt<float>(ctrl, kOffPlMasterVPadRStickX) = 0.0f;
+        RefAt<float>(ctrl, kOffPlMasterVPadRStickY) = 0.0f;
+        RefAt<std::uint8_t>(ctrl, kOffPlMasterCamRelative) = 0U;
+        return;
+    }
+    InvokeOrigPlMasterReadPad(ctrl);
 }
 
 void __fastcall Detour_UMhCameraMove(void* cam) {
@@ -1821,9 +1935,10 @@ void __fastcall Detour_UMhCameraMove(void* cam) {
             return;
         }
         SimContextScope execScope(&ctx);
-        std::memset(
-            reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
-            0, 0x28U);
+        if (!IsSlotUsingLiveHostInput(ctx)) {
+            std::memset(static_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
+                        0, 0x28U);
+        }
         RefAt<std::uint8_t>(ally, kOffUPlayerRumbleFlag) = 1U;
         PrepareAllyCameraBeforeMove(ctx, ally, ctrl, cam);
         g_orig_umhcamera_move(cam);
@@ -1831,15 +1946,26 @@ void __fastcall Detour_UMhCameraMove(void* cam) {
         return;
     }
 
-    g_orig_umhcamera_move(cam);
-    if (!g_shutting_down.load(std::memory_order_acquire) && IsInputRecordingActive() && cam) {
+    const bool recording = IsInputRecordingActive();
+    const auto flags = HostInputFlags();
+    bool hostCamera = false;
+    if (flags || recording) {
         void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
         void* mainPl = sPl ? GetHostMainPlayer(sPl) : nullptr;
-        if (mainPl && IsUnitLive(mainPl) && CRefAt<void*>(mainPl, kOffUPlayerCamera) == cam) {
-            const float pitchDeg = CRefAt<float>(cam, kOffUMhCamPitchDeg);
-            const float yawDeg   = CRefAt<float>(cam, kOffUMhCamYawDeg);
-            CommitHostPostCamTick(pitchDeg, yawDeg);
+        hostCamera = mainPl && IsUnitLive(mainPl) && CRefAt<void*>(mainPl, kOffUPlayerCamera) == cam;
+        if (hostCamera && flags) {
+            if (void* hostCtrl = CRefAt<void*>(mainPl, kOffUPlayerHmCtrl)) {
+                std::memset(static_cast<std::uint8_t*>(hostCtrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
+                            0, 0x28U);
+            }
         }
+    }
+    {
+        SimContextScope hostScope(hostCamera && flags ? &g_players.Host() : nullptr, flags);
+        g_orig_umhcamera_move(cam);
+    }
+    if (hostCamera && recording && !g_shutting_down.load(std::memory_order_acquire)) {
+        CommitHostPostCamTick(CRefAt<float>(cam, kOffUMhCamPitchDeg), CRefAt<float>(cam, kOffUMhCamYawDeg));
     }
 }
 
@@ -1870,7 +1996,8 @@ bool HasAllyPadAction(std::uint64_t bits, std::uint32_t actionIdx) {
 
 float __fastcall Detour_SMhPadGetStickMag(void* sPad, std::int32_t stickIdx, std::int32_t padIdx) {
     DetourActiveGuard guard;
-    auto* slot = CurrentAllyContext();
+    if (IsSuppressingHostInput()) return 0.0f;
+    auto* slot = VirtualInputContext();
     if (!slot) {
         return g_orig_smhpad_get_stick_mag(sPad, stickIdx, padIdx);
     }
@@ -1881,7 +2008,8 @@ float __fastcall Detour_SMhPadGetStickMag(void* sPad, std::int32_t stickIdx, std
 
 float __fastcall Detour_SMhPadGetStickX(void* sPad, std::int32_t stickIdx, std::int32_t padIdx) {
     DetourActiveGuard guard;
-    auto* slot = CurrentAllyContext();
+    if (IsSuppressingHostInput()) return 0.0f;
+    auto* slot = VirtualInputContext();
     if (!slot) {
         return g_orig_smhpad_get_stick_x(sPad, stickIdx, padIdx);
     }
@@ -1891,7 +2019,8 @@ float __fastcall Detour_SMhPadGetStickX(void* sPad, std::int32_t stickIdx, std::
 
 float __fastcall Detour_SMhPadGetStickY(void* sPad, std::int32_t stickIdx, std::int32_t padIdx) {
     DetourActiveGuard guard;
-    auto* slot = CurrentAllyContext();
+    if (IsSuppressingHostInput()) return 0.0f;
+    auto* slot = VirtualInputContext();
     if (!slot) {
         return g_orig_smhpad_get_stick_y(sPad, stickIdx, padIdx);
     }
@@ -1902,7 +2031,8 @@ float __fastcall Detour_SMhPadGetStickY(void* sPad, std::int32_t stickIdx, std::
 std::uint8_t __fastcall Detour_SMhPadIsRawBtn(void* sPad, std::int32_t layerIdx,
                                            std::uint32_t rawBitMask, std::int32_t padIdx) {
     DetourActiveGuard guard;
-    auto* slot = CurrentAllyContext();
+    if (IsSuppressingHostInput()) return 0U;
+    auto* slot = VirtualInputContext();
     if (!slot) {
         return g_orig_smhpad_is_raw_btn(sPad, layerIdx, rawBitMask, padIdx);
     }
@@ -1942,7 +2072,8 @@ std::uint8_t __fastcall Detour_SMhPadIsRawBtn(void* sPad, std::int32_t layerIdx,
 
 std::uint8_t __fastcall Detour_SMhPadIsAction(void* sPad, std::uint32_t actionIdx, std::int32_t padIdx) {
     DetourActiveGuard guard;
-    auto* slot = CurrentAllyContext();
+    if (IsSuppressingHostInput()) return 0U;
+    auto* slot = VirtualInputContext();
     if (!slot) {
         return g_orig_smhpad_is_action(sPad, actionIdx, padIdx);
     }
@@ -1952,7 +2083,8 @@ std::uint8_t __fastcall Detour_SMhPadIsAction(void* sPad, std::uint32_t actionId
 
 std::uint8_t __fastcall Detour_SMhPadIsActionHeld(void* sPad, std::uint32_t actionIdx, std::int32_t padIdx) {
     DetourActiveGuard guard;
-    auto* slot = CurrentAllyContext();
+    if (IsSuppressingHostInput()) return 0U;
+    auto* slot = VirtualInputContext();
     if (!slot) {
         return g_orig_smhpad_is_action_held(sPad, actionIdx, padIdx);
     }
@@ -1963,7 +2095,7 @@ std::uint8_t __fastcall Detour_SMhPadIsActionHeld(void* sPad, std::uint32_t acti
 std::uint8_t __fastcall Detour_SMhPadIsBtnHeldThresh(void* sPad, std::uint32_t actionIdx,
                                                     float thresh, std::uint32_t padIdx) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext() || !sPad) return 0U;
+    if (IsSuppressingHostInput() || VirtualInputContext() || !sPad) return 0U;
 
     const std::size_t padBase = static_cast<std::size_t>(padIdx) * 0x8D0U;
     if (actionIdx == 0U || actionIdx == 1U) {
@@ -1990,7 +2122,7 @@ bool IsHostKbMouseBlockedByPad() {
 
 std::uint8_t __fastcall Detour_SMhKbIsActionHeldThresh(void* kb, std::uint32_t actionIdx, float thresh) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext() || !kb || IsHostKbMouseBlockedByPad()) return 0U;
+    if (IsSuppressingHostInput() || VirtualInputContext() || !kb || IsHostKbMouseBlockedByPad()) return 0U;
 
     return static_cast<std::uint8_t>(
         thresh <= CRefAt<float>(kb, 0x1420U + static_cast<std::size_t>(actionIdx) * 4U));
@@ -1998,7 +2130,7 @@ std::uint8_t __fastcall Detour_SMhKbIsActionHeldThresh(void* kb, std::uint32_t a
 
 std::uint8_t __fastcall Detour_SMhKbIsActionDown(void* kb, std::uint32_t actionIdx) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext() || !kb || IsHostKbMouseBlockedByPad()) return 0U;
+    if (IsSuppressingHostInput() || VirtualInputContext() || !kb || IsHostKbMouseBlockedByPad()) return 0U;
 
     const std::size_t wordOff = 0x13E0U + static_cast<std::size_t>(actionIdx >> 5U) * 4U;
     return static_cast<std::uint8_t>((CRefAt<std::uint32_t>(kb, wordOff) >> (actionIdx & 31U)) & 1U);
@@ -2006,7 +2138,7 @@ std::uint8_t __fastcall Detour_SMhKbIsActionDown(void* kb, std::uint32_t actionI
 
 std::uint8_t __fastcall Detour_SMhMouseIsActionDown(void* mouse, std::uint32_t actionIdx) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext() || !mouse || IsHostKbMouseBlockedByPad()) return 0U;
+    if (IsSuppressingHostInput() || VirtualInputContext() || !mouse || IsHostKbMouseBlockedByPad()) return 0U;
 
     const std::uint64_t count = CRefAt<std::uint64_t>(mouse, 0x450U + (static_cast<std::size_t>(actionIdx) << 5U));
     if (count == 0ULL) return 0U;
@@ -2026,7 +2158,7 @@ std::uint8_t __fastcall Detour_SMhMouseIsActionDown(void* mouse, std::uint32_t a
 
 std::uint8_t __fastcall Detour_SMhMouseIsActionHeldThresh(void* mouse, std::uint32_t actionIdx, float thresh) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return 0U;
+    if (IsSuppressingHostInput() || VirtualInputContext()) return 0U;
     return g_orig_smhmouse_is_action_held_thresh(mouse, actionIdx, thresh);
 }
 
@@ -2034,7 +2166,7 @@ void __fastcall Detour_CmdRStickSetKbAxes(void* rStick, std::uint8_t downFlag, s
                                         std::uint8_t rightFlag, std::uint8_t upFlag) {
     DetourActiveGuard guard;
     if (!rStick) return;
-    if (IsInAllyExecContext()) {
+    if (IsSuppressingHostInput() || VirtualInputContext()) {
         RefAt<float>(rStick, 0x28U) = 0.0f;
         RefAt<float>(rStick, 0x2CU) = 0.0f;
         return;
@@ -2078,6 +2210,10 @@ void __fastcall Detour_SMhTelemetryRecord(void* mgr, std::uint32_t idx) {
 
 bool RemoveAllHooksInternal() {
     bool allRestored = true;
+    allRestored = RemoveHook(g_hk_plmaster_read_pad) && allRestored;
+    allRestored = RemoveHook(g_hk_scamera_draw) && allRestored;
+    allRestored = RemoveHook(g_hk_smhcamera_move) && allRestored;
+
     allRestored = RemoveHook(g_hk_smhmouse_is_action_down) && allRestored;
     allRestored = RemoveHook(g_hk_smhkb_is_action_down) && allRestored;
     allRestored = RemoveHook(g_hk_smhpad_is_btn_held_thresh) && allRestored;
@@ -2199,6 +2335,10 @@ bool RemoveAllHooksInternal() {
 }
 
 } // namespace
+
+void InvokeOrigPlMasterReadPad(void* ctrl) {
+    g_orig_plmaster_read_pad(ctrl);
+}
 
 void WaitForGameCodeReady() {
     for (int i = 0; i < 120 && !g_shutting_down.load(std::memory_order_acquire); ++i) {
@@ -2911,6 +3051,24 @@ bool InstallAllHooks() {
         g_hk_smhmouse_is_action_down, "sMhMouse::isActionDown", g_base + kRvaHookSMhMouseIsActionDown,
         kPrologueSMhMouseIsActionDown, sizeof(kPrologueSMhMouseIsActionDown),
         reinterpret_cast<void*>(&Detour_SMhMouseIsActionDown));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhcamera_move, "sMhCamera::move", g_base + kRvaHookSMhCameraMove,
+        kPrologueSMhCameraMove, sizeof(kPrologueSMhCameraMove),
+        reinterpret_cast<void*>(&Detour_SMhCameraMove),
+        reinterpret_cast<void**>(&g_orig_smhcamera_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_scamera_draw, "sCamera::draw", g_base + kRvaHookSCameraDraw,
+        kPrologueSCameraDraw, sizeof(kPrologueSCameraDraw),
+        reinterpret_cast<void*>(&Detour_SCameraDraw),
+        reinterpret_cast<void**>(&g_orig_scamera_draw));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_plmaster_read_pad, "PlMaster::readPadIntoVPad", g_base + kRvaHookPlMasterReadPad,
+        kProloguePlMasterReadPad, sizeof(kProloguePlMasterReadPad),
+        reinterpret_cast<void*>(&Detour_PlMasterReadPad),
+        reinterpret_cast<void**>(&g_orig_plmaster_read_pad));
 
     if (!ok) {
         SetOrigRequestItemFn(nullptr);

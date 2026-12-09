@@ -1,6 +1,6 @@
 // ============================================================================
 //  mhw_ally.dll — MHW:I 15.23 (Steam Build 421810 / 15539686)
-//  Offline AI Support Hunter / Independent 2nd uPlayer (v0.6.0)
+//  Offline AI Support Hunter / Independent 2nd uPlayer (v0.7.0)
 // ============================================================================
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -44,7 +44,7 @@ DWORD WINAPI InitThreadProc(LPVOID) {
 
     OpenLog(g_self_mod);
     g_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    Logf("[INIT] mhw_ally.dll v0.6.0 starting (base=0x%llX).", static_cast<unsigned long long>(g_base));
+    Logf("[INIT] mhw_ally.dll v0.7.0 starting (base=0x%llX).", static_cast<unsigned long long>(g_base));
 
     WaitForGameCodeReady();
 

@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <unordered_map>
 
@@ -36,7 +37,8 @@ enum AllyControlMode : std::int32_t {
     kModeStandby   = 0,
     kModeBasicMove = 1,
     kModeMirror    = 2,
-    kModeReplay    = 3
+    kModeReplay    = 3,
+    kModeGamepad   = 4
 };
 
 enum BasicMovePattern : std::int32_t {
@@ -68,12 +70,13 @@ constexpr std::uint32_t kHostSlotId = 0U;
 constexpr std::uint32_t kPrimaryAllySlotId = 1U;
 
 enum class PlayerDriverKind : std::int32_t {
-    HostNative = 0, Standby, BasicMove, Mirror, Replay, HumanGamepad, ExternalC11
+    HostNative = 0, Standby, BasicMove, Mirror, Replay, HumanGamepad, ExternalC11, LiveHostInput
 };
 
 enum SimExecFlags : std::uint32_t {
     kSimFlagNone = 0U,
-    kSimFlagUseVirtualCam = 1U << 0
+    kSimFlagUseVirtualCam = 1U << 0,
+    kSimFlagSuppressHostInput = 1U << 1
 };
 
 struct PlayerIdentityState {
@@ -101,13 +104,50 @@ struct PlayerIdentityState {
     std::int32_t               prev_dmg_react_id = 0;
 };
 
+struct PendingItemReq {
+    std::uint32_t item_id = 0U;
+    bool          from_shortcut = false;
+};
+
+struct PendingGestureReq {
+    std::int32_t gesture_id = -1;
+    std::uint8_t sub_flag   = 0U;
+};
+
+struct PendingCraftReq {
+    std::int32_t  recipe_id = -1;
+    std::uint32_t result_item_id = 0U;
+    std::int32_t  count = 0;
+};
+
+struct MhaSample;
+
+// Playback timelines share the recorder's lock and immutable loaded samples.
+struct PlayerReplayState {
+    bool active = false;
+    bool first_sample = true;
+    bool need_align_start_pos = false;
+    std::atomic<bool> need_reset_transient{false};
+    std::uint32_t cursor_idx = 0U;
+    float playback_t = 0.0f;
+    std::uint32_t tail_drain_frames = 0U;
+    std::deque<PendingItemReq> fifo_items;
+    std::deque<PendingGestureReq> fifo_gestures;
+    std::deque<PendingCraftReq> fifo_crafts;
+    std::uint32_t fifo_mash_count = 0U;
+
+    void ClearQueues();
+    bool HasPendingOneShots() const;
+    void EnqueueOneShotsFromSample(const MhaSample& sample);
+    bool DrainOneShotsToOutput(AllyFrameInput& out);
+    void ResetCursor();
+};
+
 struct PlayerInputState {
     std::atomic<std::int32_t> driver_kind{static_cast<std::int32_t>(PlayerDriverKind::Mirror)};
-    std::atomic<std::int32_t> gamepad_index{-1};
+    std::atomic<std::int32_t> gamepad_index{1};
     AllyFrameInput last_frame_input{};
-    std::uint32_t replay_cursor_idx = 0U;
-    float replay_t = 0.0f;
-    bool first_replay_sample = true;
+    PlayerReplayState replay;
     float                 orbit_angle = 0.0f;
     std::int32_t               active_pulse_bit = -1;
     std::int32_t               active_pulse_rem = 0;
@@ -388,10 +428,16 @@ struct FocusState {
         SetViewFocusSlot(slot);
         SetControlFocusSlot(slot);
     }
+    bool IsViewingAlly() const noexcept;
+    bool IsControllingAlly() const noexcept;
+    void ClearIfSlot(std::uint32_t slotId) noexcept;
+    void ResetToHost() noexcept;
     LocalPlayerContext* GetViewFocusContext() const noexcept;
     LocalPlayerContext* GetControlFocusContext() const noexcept;
 };
 
+bool IsSlotUsingLiveHostInput(const LocalPlayerContext& ctx) noexcept;
+bool IsSuppressingHostInput() noexcept;
 LocalPlayerContext* CurrentSimContext() noexcept;
 LocalPlayerContext* CurrentAllyContext() noexcept;
 inline bool IsInAllyExecContext() noexcept { return CurrentAllyContext() != nullptr; }

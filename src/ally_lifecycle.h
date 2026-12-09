@@ -1,10 +1,14 @@
 #pragma once
 
+#include <cstdint>
+
 // ============================================================================
 //  Ally Spawn / Despawn / MoveLine-10 / PlMaster Upgrade Lifecycle
 // ============================================================================
 
 namespace mhw_ally {
+
+void DefaultNonMirrorOffset(std::uint32_t slotId, float& outX, float& outZ);
 
 struct LocalPlayerContext;
 
