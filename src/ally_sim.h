@@ -10,6 +10,22 @@
 
 namespace mhw_ally {
 
+class AllyHostMenuBlockScope {
+public:
+    explicit AllyHostMenuBlockScope(bool maskGui);
+    ~AllyHostMenuBlockScope();
+
+    AllyHostMenuBlockScope(const AllyHostMenuBlockScope&) = delete;
+    AllyHostMenuBlockScope& operator=(const AllyHostMenuBlockScope&) = delete;
+
+private:
+    void* const pad_;
+    void* const gui_;
+    std::uint32_t padMenuBlockA_ = 0U;
+    std::uint32_t padMenuBlockB_ = 0U;
+    std::uint8_t guiMenuBlock_ = 0U;
+};
+
 void SyncAllyHurtbox(void* ally, bool enable);
 void SyncAllySlingerFromHost(void* ally, void* mainPl);
 void SyncAllyAimFromHost(void* ally, const void* mainPl, bool useConfiguredOffset);

@@ -1190,141 +1190,54 @@ void UpdateAllyAutoSheathe(void* ctrl, void* ally, void* cmdCtrl, bool enabled) 
     }
 }
 
-void ClearCmdAllSlots(void* cmdCtrl, std::uint32_t cmdId) {
-    const std::size_t wordOff = static_cast<std::size_t>(cmdId >> 5) * 4U;
-    const std::uint32_t mask = ~(1U << (cmdId & 31U));
-    constexpr std::size_t kSlotBases[6] = {0x780U, 0x7C0U, 0x7E0U, 0x800U, 0x820U, 0x840U};
-    for (std::size_t baseOff : kSlotBases) {
-        RefAt<std::uint32_t>(cmdCtrl, baseOff + wordOff) &= mask;
-    }
-}
-
-void UpdateEdgeCmd(void* cmdCtrl, std::uint32_t cmdId, std::uint32_t btnIdx) {
-    const auto* btn = reinterpret_cast<const std::uint8_t*>(cmdCtrl)
-                    + kOffCmdCtrlPadButtons + static_cast<std::size_t>(btnIdx) * 0x28U;
-    if (CRefAt<std::uint8_t>(btn, 0x0AU) != 0U) {
-        EngineFn<FnCmdApplyBuffered_t>(g_base, kRvaFnCmdApplyBuffered1)(cmdCtrl, static_cast<std::int32_t>(cmdId), 0);
-    }
-    if (CRefAt<std::uint8_t>(btn, 0x23U) != 0U) {
-        EngineFn<FnCmdApplyBuffered_t>(g_base, kRvaFnCmdApplyBuffered2)(cmdCtrl, static_cast<std::int32_t>(cmdId), 0);
-    }
-}
-
-void UpdateHoldCmd(void* cmdCtrl, std::uint32_t cmdId, std::uint32_t btnIdx) {
-    const auto* btn = reinterpret_cast<const std::uint8_t*>(cmdCtrl)
-                    + kOffCmdCtrlPadButtons + static_cast<std::size_t>(btnIdx) * 0x28U;
-    const std::size_t wordOff = 0x780U + static_cast<std::size_t>(cmdId >> 5) * 4U;
-    const std::uint32_t bit = (1U << (cmdId & 31U));
-    if (CRefAt<std::uint8_t>(btn, 0x22U) != 0U || CRefAt<std::uint8_t>(btn, 0x20U) != 0U) {
-        RefAt<std::uint32_t>(cmdCtrl, wordOff) |= bit;
-    } else {
-        RefAt<std::uint32_t>(cmdCtrl, wordOff) &= ~bit;
-    }
-}
-
-void IsolateCmdCtrlHostPeripherals(void* ally, void* cmdCtrl,
-                                   const std::uint8_t* savedBtnE,
-                                   const std::uint8_t* savedRStick,
-                                   const AllyFrameInput& in, float dt) {
-    // 1. Re-run mCmdRStick cleanly from ally virtual rx/ry without host sMhGUI/save/keyboard pollution.
-    void* rStick = reinterpret_cast<std::uint8_t*>(cmdCtrl) + 0x978U;
-    if (savedRStick) {
-        std::memcpy(rStick, savedRStick, 0x38U);
-    }
-    RefAt<std::uint8_t>(cmdCtrl, kOffCmdCtrlRStickEn) = 1U;
-    RefAt<float>(rStick, 0x18U) = in.rx;
-    RefAt<float>(rStick, 0x1CU) = in.ry;
-    RefAt<float>(rStick, 0x28U) = 0.0f;
-    RefAt<float>(rStick, 0x2CU) = 0.0f;
-    void** rStickVft = CRefAt<void**>(rStick, 0U);
-    if (rStickVft && rStickVft[5]) {
-        reinterpret_cast<FnVoidPtr_t>(rStickVft[5])(rStick);
+class AllyCmdCtrlHostScope {
+public:
+    AllyCmdCtrlHostScope()
+        : gui_(ReadGlobalPtr(g_base, kRvaGlobalSMhGui)),
+          pad_(ReadGlobalPtr(g_base, kRvaGlobalSMhPad)) {
+        if (gui_) {
+            guiRStickBlock_ = std::exchange(RefAt<std::uint8_t>(gui_, kOffSMhGuiRStickBlock), std::uint8_t{0});
+        }
+        if (pad_) {
+            auto& rawChord = RefAt<std::uint32_t>(pad_, kOffSMhPadRawChord);
+            padRawChord_ = rawChord;
+            rawChord &= ~0xC00U;
+        }
     }
 
-    // Respect uPlayer+0x8A00 bit 13 gate from cPlayerCommandController::update (0x141230BB0 L367).
-    if (((CRefAt<std::uint32_t>(ally, kOffUPlayerSlaveFlags) >> 13) & 1U) != 0U) {
+    ~AllyCmdCtrlHostScope() {
+        if (pad_) {
+            RefAt<std::uint32_t>(pad_, kOffSMhPadRawChord) = padRawChord_;
+        }
+        if (gui_) {
+            RefAt<std::uint8_t>(gui_, kOffSMhGuiRStickBlock) = guiRStickBlock_;
+        }
+    }
+
+    AllyCmdCtrlHostScope(const AllyCmdCtrlHostScope&) = delete;
+    AllyCmdCtrlHostScope& operator=(const AllyCmdCtrlHostScope&) = delete;
+
+private:
+    void* const gui_;
+    void* const pad_;
+    std::uint8_t guiRStickBlock_ = 0U;
+    std::uint32_t padRawChord_ = 0U;
+};
+
+void RunAllyCmdCtrlUpdate(void* cmdCtrl, const AllyFrameInput& in, bool hasLiveCam) {
+    const auto update = EngineFn<FnCmdCtrlUpdate_t>(g_base, kRvaFnCmdCtrlUpdate);
+    if (in.is_mirror) {
+        update(cmdCtrl);
         return;
     }
 
-    const std::uint32_t oldBit4 = CRefAt<std::uint32_t>(cmdCtrl, kOffCmdCtrlBit4);
-
-    // 2. Re-run cPadButton::update (0x1411EDC90) on savedBtnE with vpad bit 0xE so host sMhPad bit 0x16
-    //    never suppresses press/release, then drive cmd 0x85 strictly from btnE[0x24] (release edge).
-    void* btnE = reinterpret_cast<std::uint8_t*>(cmdCtrl) + kOffCmdCtrlPadButtons + 0x0EU * 0x28U;
-    if (savedBtnE) {
-        std::memcpy(btnE, savedBtnE, 0x28U);
-        RefAt<std::uint8_t>(btnE, 0x08U) = (((in.vpad_bits >> 0x0EU) & 1ULL) != 0ULL) ? 1U : 0U;
-        EngineFn<FnPadButtonUpdate_t>(g_base, kRvaFnPadButtonUpdate)(btnE, dt);
-    }
-    if (CRefAt<std::uint8_t>(btnE, 0x24U) != 0U) {
-        EngineFn<FnCmdApplyBuffered_t>(g_base, kRvaFnCmdApplyBuffered1)(cmdCtrl, 0x85, 0);
-        EngineFn<FnCmdApplyBuffered_t>(g_base, kRvaFnCmdApplyBuffered2)(cmdCtrl, 0x85, 0);
-    } else {
-        ClearCmdAllSlots(cmdCtrl, 0x85U);
-    }
-
-    // 3. Recompute cmd 0x8E (mBit[4] & 0x4000) purely from ally mPadButtons[0xD].field_0x23.
-    void* btnD = reinterpret_cast<std::uint8_t*>(cmdCtrl) + kOffCmdCtrlPadButtons + 0x0DU * 0x28U;
-    if (CRefAt<std::uint8_t>(btnD, 0x23U) != 0U) {
-        RefAt<std::uint32_t>(cmdCtrl, kOffCmdCtrlBit4) |= 0x4000U;
-    } else {
-        ClearCmdAllSlots(cmdCtrl, 0x8EU);
-    }
-
-    // 4. Re-evaluate cmd 2/3/4/5 if cmd 0x85 (0x20) or cmd 0x8E (0x4000) changed (cf. 0x141230BB0 L916-935).
-    const std::uint32_t newBit4 = CRefAt<std::uint32_t>(cmdCtrl, kOffCmdCtrlBit4);
-    if (((oldBit4 ^ newBit4) & 0x4020U) != 0U) {
-        if ((newBit4 & 0x4020U) == 0U) {
-            UpdateEdgeCmd(cmdCtrl, 2U, 0U);
-            UpdateHoldCmd(cmdCtrl, 3U, 0U);
-            UpdateEdgeCmd(cmdCtrl, 4U, 1U);
-            UpdateHoldCmd(cmdCtrl, 5U, 1U);
-        } else {
-            ClearCmdAllSlots(cmdCtrl, 2U);
-            ClearCmdAllSlots(cmdCtrl, 3U);
-            ClearCmdAllSlots(cmdCtrl, 4U);
-            ClearCmdAllSlots(cmdCtrl, 5U);
-        }
-    }
-
-    // 5. Protect cmd 0x91 (mBit[4] & 0x20000) from host keyboard key 6 clear (correct float/u8 ABI!).
-    EngineFn<FnCmdUpdateButtonCmd_t>(g_base, kRvaFnCmdUpdateButtonCmd)(cmdCtrl, 0x91U, 0x15U, 0.0f, 0U);
+    AllyExecContextScope execScope(true);
+    AllyCmdCtrlHostScope cmdHostScope;
+    VirtualCamScope vcamScope(
+        in.cam_rel != 0U && in.has_virtual_cam && (HasExternalInputProvider() || !hasLiveCam),
+        in.virtual_cam_yaw);
+    update(cmdCtrl);
 }
-
-class AllyHostMenuBlockScope {
-public:
-    explicit AllyHostMenuBlockScope(bool maskGui)
-        : pad_(ReadGlobalPtr(g_base, kRvaGlobalSMhPad)),
-          gui_(maskGui ? ReadGlobalPtr(g_base, kRvaGlobalSMhGui) : nullptr) {
-        if (pad_) {
-            padMenuBlockA_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockA), 0U);
-            padMenuBlockB_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockB), 0U);
-        }
-        if (gui_) {
-            guiMenuBlock_ = std::exchange(RefAt<std::uint8_t>(gui_, kOffSMhGuiMenuBlock), std::uint8_t{0});
-        }
-    }
-
-    ~AllyHostMenuBlockScope() {
-        if (gui_) {
-            RefAt<std::uint8_t>(gui_, kOffSMhGuiMenuBlock) = guiMenuBlock_;
-        }
-        if (pad_) {
-            RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockB) = padMenuBlockB_;
-            RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockA) = padMenuBlockA_;
-        }
-    }
-
-    AllyHostMenuBlockScope(const AllyHostMenuBlockScope&) = delete;
-    AllyHostMenuBlockScope& operator=(const AllyHostMenuBlockScope&) = delete;
-
-private:
-    void* const pad_;
-    void* const gui_;
-    std::uint32_t padMenuBlockA_ = 0U;
-    std::uint32_t padMenuBlockB_ = 0U;
-    std::uint8_t guiMenuBlock_ = 0U;
-};
 
 class AllyPostMoveHostScope {
 public:
@@ -1919,6 +1832,28 @@ void PublishFullAllyObservation(void* ally, void* ctrl, float dt) {
 }
 
 } // namespace
+
+AllyHostMenuBlockScope::AllyHostMenuBlockScope(bool maskGui)
+    : pad_(ReadGlobalPtr(g_base, kRvaGlobalSMhPad)),
+      gui_(maskGui ? ReadGlobalPtr(g_base, kRvaGlobalSMhGui) : nullptr) {
+    if (pad_) {
+        padMenuBlockA_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockA), 0U);
+        padMenuBlockB_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockB), 0U);
+    }
+    if (gui_) {
+        guiMenuBlock_ = std::exchange(RefAt<std::uint8_t>(gui_, kOffSMhGuiMenuBlock), std::uint8_t{0});
+    }
+}
+
+AllyHostMenuBlockScope::~AllyHostMenuBlockScope() {
+    if (gui_) {
+        RefAt<std::uint8_t>(gui_, kOffSMhGuiMenuBlock) = guiMenuBlock_;
+    }
+    if (pad_) {
+        RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockB) = padMenuBlockB_;
+        RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockA) = padMenuBlockA_;
+    }
+}
 
 void SyncAllyHurtbox(void* ally, bool enable) {
     if (!ally || !IsUnitLive(ally)) return;
@@ -2817,27 +2752,7 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
                     reinterpret_cast<const std::uint8_t*>(mainCtrl) + kOffPlMasterPadButtons,
                     kSizePlMasterPadButtons);
     } else {
-        std::uint8_t savedBtnE[0x28U] = {};
-        std::uint8_t savedRStick[0x38U] = {};
-        if (!in.is_mirror) {
-            std::memcpy(savedBtnE,
-                        reinterpret_cast<const std::uint8_t*>(cmdCtrl) + kOffCmdCtrlPadButtons + 0x0EU * 0x28U,
-                        sizeof(savedBtnE));
-            std::memcpy(savedRStick,
-                        reinterpret_cast<const std::uint8_t*>(cmdCtrl) + 0x978U,
-                        sizeof(savedRStick));
-        }
-        {
-            VirtualCamScope vcamScope(
-                !in.is_mirror && in.cam_rel != 0U && in.has_virtual_cam &&
-                    (HasExternalInputProvider() || !hasLiveCam),
-                in.virtual_cam_yaw);
-            EngineFn<FnCmdCtrlUpdate_t>(g_base, kRvaFnCmdCtrlUpdate)(cmdCtrl);
-        }
-        if (!in.is_mirror) {
-            IsolateCmdCtrlHostPeripherals(ally, cmdCtrl, savedBtnE, savedRStick, in,
-                                          CRefAt<float>(ally, kOffUnitDeltaSec));
-        }
+        RunAllyCmdCtrlUpdate(cmdCtrl, in, hasLiveCam);
     }
 
     EngineFn<FnPlMasterPostCmd_t>(g_base, kRvaFnPlMasterPostCmd)(ctrl);

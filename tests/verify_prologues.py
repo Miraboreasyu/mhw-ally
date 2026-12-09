@@ -41,7 +41,7 @@ CALLER_TABLES_H = os.path.join(SRC_DIR, "caller_tables.h")
 GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
 
 # (display_name, rva, expected_bytes, hook_kind)
-# hook_kind is "Trampoline" (90 hooks) or "DirectReplace" (15 hooks).
+# 108 hooks: 90 Trampoline and 18 DirectReplace.
 PROLOGUES = [
     (
         "sPlayer::getMainPlayer",
@@ -709,6 +709,24 @@ PROLOGUES = [
         bytes([0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x0F, 0x29, 0x74, 0x24, 0x20]),
         "Trampoline",
     ),
+    (
+        "sMhPad::isBtnHeldThresh",
+        0x1B166A0,
+        bytes([0x44, 0x8B, 0xD2, 0x4C, 0x8B, 0xC1, 0x85, 0xD2, 0x75, 0x5E, 0x8B, 0x81, 0xAC, 0x0B]),
+        "DirectReplace",
+    ),
+    (
+        "sMhKb::isActionDown",
+        0x0485AA0,
+        bytes([0x4C, 0x8B, 0x05, 0xB1, 0xEA, 0xD3, 0x04, 0x4C, 0x8B, 0xC9, 0x41, 0x8B, 0x80, 0x58]),
+        "DirectReplace",
+    ),
+    (
+        "sMhMouse::isActionDown",
+        0x04890B0,
+        bytes([0x48, 0x83, 0xEC, 0x08, 0x4C, 0x8B, 0xC9, 0x48, 0x8B, 0x0D, 0x9A, 0xB4, 0xD3, 0x04]),
+        "DirectReplace",
+    ),
 ]
 
 # Vtable-only methods verified in Ghidra 12.2 + text_1523.bin (preceded by INT3 0xCC padding)
@@ -718,6 +736,7 @@ VTABLE_ONLY_HOOK_RVAS = {
     0x1FA11A0,  # uMhCamera::move
 }
 
+# 185 engine call targets from engine_1523.h.
 CALL_TARGETS = [
     ("sPlayer::allocSlot", 0x1B454F0),
     ("sPlayer::GetAvailablePlayerIndex", 0x1B417C0),
@@ -797,12 +816,8 @@ CALL_TARGETS = [
     ("uPlayer::isBoundOrMounted", 0x1F5ACB0),
     ("uPlayer::canAutoSheathe", 0x20394D0),
     ("uUnit::getCurrentActionFlags", 0x1BFF6F0),
-    ("checkActionFlagInList", 0x161A130),
     ("statusMgr::slingerCapBonus", 0x11C2670),
     ("cmdCtrl::isAllowedA", 0x1230000),
-    ("cmdCtrl::applyBuffered1", 0x1230990),
-    ("cmdCtrl::applyBuffered2", 0x12308D0),
-    ("cmdCtrl::updateButtonCmd", 0x1233110),
     ("cpHmDamageCheck::reduceStun", 0x121C880),
     ("cUserData::getPouchSize", 0x1355A80),
     ("cUserData::getPouchSlot", 0x13558E0),
@@ -810,7 +825,6 @@ CALL_TARGETS = [
     ("cTransPopPickup::match", 0x0EF55B0),
     ("cpStamina::getRuntimeMax", 0x0F246E0),
     ("PlMaster::transFilter", 0x1196260),
-    ("cPadButton::update", 0x11EDC90),
     ("cpStamina::getCap", 0x12FDAF0),
     ("cpStamina::resetHunger", 0x12FDDF0),
     ("cpStamina::setStamina", 0x12FDE10),
@@ -894,10 +908,8 @@ CALL_TARGETS = [
     ("uWpGun::setSpecialAmmo", 0x214EC40),
     ("MtVec::toYawRad", 0x2178220),
     ("uModel::getMotion", 0x22361B0),
-    ("PlMotionInput::getKey", 0x0268290),
     ("cpPlSkillController::buildSkills", 0x12F82B0),
     ("SkillEquipSlot::ctor", 0x13A0120),
-    ("rGesture::getEntry", 0x16B1FD0),
     ("uPlayer::buildSkillEquip", 0x19A7450),
     ("uCharacterModel::getCurrentAction", 0x1BFF720),
     ("uPlayer::getMotionInput", 0x1F62080),
@@ -1209,7 +1221,7 @@ def main() -> int:
         print(f"[FAIL] Unclassified kRva* constants in engine_1523.h: {sorted(unaccounted)}")
         ok = False
 
-    # 1. Cross-check kRvaHook* set vs PROLOGUES (105 hooks)
+    # 1. Cross-check kRvaHook* set vs PROLOGUES (108 hooks)
     prologue_by_rva = {rva: (name, exp, kind) for name, rva, exp, kind in PROLOGUES}
     if len(prologue_by_rva) != len(PROLOGUES):
         print("[FAIL] Duplicate RVA inside PROLOGUES list")
@@ -1222,7 +1234,7 @@ def main() -> int:
         )
         ok = False
 
-    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (192 call targets)
+    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (185 call targets)
     call_rva_set = {rva for _, rva in CALL_TARGETS}
     if len(call_rva_set) != len(CALL_TARGETS):
         print("[FAIL] Duplicate RVA inside CALL_TARGETS list")
@@ -1344,7 +1356,7 @@ def main() -> int:
     else:
         ok = False
 
-    # 5. Verify all 192 call targets have valid non-padding bytes in .text
+    # 5. Verify all 185 call targets have valid non-padding bytes in .text
     bad_calls = 0
     for name, rva in CALL_TARGETS:
         off = (IMAGE_BASE + rva) - TEXT_VA

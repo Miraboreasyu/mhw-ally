@@ -342,6 +342,16 @@ constexpr std::uint8_t kPrologueSMhMouseIsActionHeldThresh[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x0F, 0x29, 0x74, 0x24, 0x20
 };
 
+constexpr std::uint8_t kPrologueSMhPadIsBtnHeldThresh[14] = {
+    0x44, 0x8B, 0xD2, 0x4C, 0x8B, 0xC1, 0x85, 0xD2, 0x75, 0x5E, 0x8B, 0x81, 0xAC, 0x0B
+};
+constexpr std::uint8_t kPrologueSMhKbIsActionDown[14] = {
+    0x4C, 0x8B, 0x05, 0xB1, 0xEA, 0xD3, 0x04, 0x4C, 0x8B, 0xC9, 0x41, 0x8B, 0x80, 0x58
+};
+constexpr std::uint8_t kPrologueSMhMouseIsActionDown[14] = {
+    0x48, 0x83, 0xEC, 0x08, 0x4C, 0x8B, 0xC9, 0x48, 0x8B, 0x0D, 0x9A, 0xB4, 0xD3, 0x04
+};
+
 HookArena g_arena;
 
 InlineHook g_hk_splayer_tick;
@@ -449,6 +459,9 @@ InlineHook g_hk_splayer_notify_hit_b;
 InlineHook g_hk_squest_add_monster_damage;
 InlineHook g_hk_smhkb_is_action_held_thresh;
 InlineHook g_hk_smhmouse_is_action_held_thresh;
+InlineHook g_hk_smhpad_is_btn_held_thresh;
+InlineHook g_hk_smhkb_is_action_down;
+InlineHook g_hk_smhmouse_is_action_down;
 
 FnSPlayerTick_t           g_orig_splayer_tick                = nullptr;
 FnSPlayerGetMainPlayer_t  g_orig_splayer_get_main_player     = nullptr;
@@ -1689,130 +1702,22 @@ std::int32_t __fastcall Detour_ActGestureOnEval(void* transObj) {
     DetourActiveGuard guard;
     void* ally = g_ally.player.load(std::memory_order_acquire);
     void* owner = transObj ? CRefAt<void*>(transObj, 0x28U) : nullptr;
-    if (!transObj || !ally || owner != ally || !IsUnitLive(owner)) {
+    if (transObj && ally && owner == ally && IsUnitLive(owner)) {
+        AllyHostMenuBlockScope menuScope(false);
         return g_orig_act_gesture_on_eval(transObj);
     }
-
-    // Replicate 0x141932C80 for Ally WITHOUT reading Host sMhPad+0xE68/+0xE88
-    // (menu-exit / UI edge bits on Host's pad must never block Ally's independent gestures).
-    RefAt<std::uint8_t>(transObj, 0x35U) = 0U;
-    if ((CRefAt<std::uint8_t>(owner, 0x12624U) & 1U) != 0U) {
-        return -1;
-    }
-    if (((CRefAt<std::uint32_t>(owner, 0x8960U) >> 29) & 1U) != 0U) {
-        return -1;
-    }
-
-    auto hasCancelKey = [&]() -> bool {
-        void* owner10 = CRefAt<void*>(transObj, 0x10U);
-        if (!owner10) return false;
-        void* mi = EngineFn<FnUPlayerGetMotionInput_t>(g_base, kRvaFnUPlayerGetMotionInput)(owner10);
-        return mi != nullptr &&
-               EngineFn<FnMotionInputGetKey_t>(g_base, kRvaFnMotionInputGetKey)(mi, 0xCCU) != 0U;
-    };
-
-    if ((CRefAt<std::uint8_t>(transObj, 0x08U) & 1U) != 0U && !hasCancelKey()) {
-        return -1;
-    }
-
-    if (CRefAt<std::uint8_t>(owner, 0xE44CU) != 0U) {
-        void* actFlags = EngineFn<FnGetCurrentActionFlags_t>(g_base, kRvaFnGetCurrentActionFlags)(owner, 1U);
-        const std::uint8_t inList = EngineFn<FnCheckActionFlagInList_t>(g_base, kRvaFnCheckActionFlagInList)(
-            actFlags, reinterpret_cast<const void*>(g_base + kRvaDataGestureActFlags), 0x11U);
-        if (inList == 0U) {
-            const ActionInfoPod* curAct = EngineFn<FnGetCurrentAction_t>(g_base, kRvaFnGetCurrentAction)(owner, 1U);
-            const bool isIdleUpper = (curAct != nullptr && curAct->actionSet == 1 && curAct->actionId == 0x19);
-            if (!isIdleUpper && CRefAt<std::int32_t>(owner, 0xE450U) == 2 && !hasCancelKey()) {
-                return -1;
-            }
-        }
-    }
-
-    switch (CRefAt<std::uint32_t>(owner, kOffUPlayerCurGestureType)) {
-        case 0x14U: case 0x15U: case 0x1EU: case 0x1FU:
-        case 0x26U: case 0x27U: case 0x31U:
-        case 0x41U: case 0x42U: case 0x43U: case 0x44U:
-            if (!hasCancelKey()) {
-                return -1;
-            }
-            break;
-        default:
-            break;
-    }
-
-    RefAt<std::uint32_t>(owner, 0x12624U) |= 0x8000U;
-    RefAt<std::uint32_t>(owner, 0x12638U) |= 0x8000U;
-    RefAt<std::uint8_t>(transObj, 0x35U) = 1U;
-    if (CRefAt<std::uint8_t>(transObj, 0x34U) != 0U) {
-        RefAt<std::uint32_t>(owner, 0x12628U) |= 0x800000U;
-        RefAt<std::uint32_t>(owner, 0x1263CU) |= 0x800000U;
-    }
-
-    const std::uint32_t gestureId = static_cast<std::uint32_t>(CRefAt<std::int32_t>(owner, kOffUPlayerGestureId));
-    const void* entry = EngineFn<FnGestureGetEntry_t>(g_base, kRvaFnGestureGetEntry)(gestureId);
-    if (entry != nullptr && ((CRefAt<std::uint32_t>(owner, 0x8944U) >> 28) & 1U) == 0U) {
-        const std::int32_t transRes = CRefAt<std::int32_t>(entry, 0x28U);
-        RefAt<std::int32_t>(transObj, 0x30U) = transRes;
-        if (((CRefAt<std::uint32_t>(owner, 0x12620U) >> 13) & 1U) != 0U) {
-            return transRes;
-        }
-    }
-    return -1;
+    return g_orig_act_gesture_on_eval(transObj);
 }
 
 std::int32_t __fastcall Detour_ActPoseOnEval(void* transObj) {
     DetourActiveGuard guard;
     void* ally = g_ally.player.load(std::memory_order_acquire);
     void* owner = transObj ? CRefAt<void*>(transObj, 0x28U) : nullptr;
-    if (!transObj || !ally || owner != ally || !IsUnitLive(owner)) {
+    if (transObj && ally && owner == ally && IsUnitLive(owner)) {
+        AllyHostMenuBlockScope menuScope(false);
         return g_orig_act_pose_on_eval(transObj);
     }
-
-    // Replicate 0x141932FF0 for Ally WITHOUT reading Host sMhPad+0xE68/+0xE88.
-    if ((CRefAt<std::uint8_t>(owner, 0x12624U) & 1U) != 0U) {
-        return -1;
-    }
-
-    RefAt<std::uint32_t>(owner, 0x12628U) |= 0x800000U;
-    RefAt<std::uint32_t>(owner, 0x1263CU) |= 0x800000U;
-
-    if (((CRefAt<std::uint32_t>(owner, 0x12620U) >> 13) & 1U) == 0U) {
-        return -1;
-    }
-    const std::uint32_t gestureId = static_cast<std::uint32_t>(CRefAt<std::int32_t>(owner, kOffUPlayerGestureId));
-    const void* entry = EngineFn<FnGestureGetEntry_t>(g_base, kRvaFnGestureGetEntry)(gestureId);
-    if (!entry) {
-        return -1;
-    }
-
-    auto hasCancelKey = [&]() -> bool {
-        void* owner10 = CRefAt<void*>(transObj, 0x10U);
-        if (!owner10) return false;
-        void* mi = EngineFn<FnUPlayerGetMotionInput_t>(g_base, kRvaFnUPlayerGetMotionInput)(owner10);
-        return mi != nullptr &&
-               EngineFn<FnMotionInputGetKey_t>(g_base, kRvaFnMotionInputGetKey)(mi, 0xCCU) != 0U;
-    };
-
-    if ((CRefAt<std::uint8_t>(transObj, 0x08U) & 1U) != 0U && !hasCancelKey()) {
-        return -1;
-    }
-
-    switch (CRefAt<std::uint32_t>(owner, kOffUPlayerCurGestureType)) {
-        case 0x14U: case 0x15U: case 0x1EU: case 0x1FU:
-        case 0x26U: case 0x27U:
-            if (!hasCancelKey()) {
-                return -1;
-            }
-            break;
-        default:
-            break;
-    }
-
-    const std::uint32_t res = static_cast<std::uint32_t>(CRefAt<std::int32_t>(entry, 0x28U));
-    if (static_cast<std::uint32_t>(res - 3U) < 2U) {
-        return 0;
-    }
-    return -1;
+    return g_orig_act_pose_on_eval(transObj);
 }
 
 void __fastcall Detour_CCamShakeMgrStop(void* shakeMgr, std::int32_t idx) {
@@ -2020,19 +1925,68 @@ std::uint8_t __fastcall Detour_SMhPadIsActionHeld(void* sPad, std::uint32_t acti
     return static_cast<std::uint8_t>(HasAllyPadAction(g_ally.virtual_pad.cur_vpad_bits, actionIdx));
 }
 
+std::uint8_t __fastcall Detour_SMhPadIsBtnHeldThresh(void* sPad, std::uint32_t actionIdx,
+                                                    float thresh, std::uint32_t padIdx) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext() || !sPad) return 0U;
+
+    const std::size_t padBase = static_cast<std::size_t>(padIdx) * 0x8D0U;
+    if (actionIdx == 0U || actionIdx == 1U) {
+        const std::uint32_t swapMask = CRefAt<std::uint32_t>(sPad, actionIdx == 0U ? 0xBACU : 0xBB0U);
+        if (swapMask == 0x2000U || swapMask == 0x4000U) {
+            if ((CRefAt<std::uint32_t>(sPad, padBase + 0xDA0U) & swapMask) == 0U) return 0U;
+            const std::size_t threshOff = (swapMask == 0x2000U) ? 0xE04U : 0xE08U;
+            return static_cast<std::uint8_t>(!(thresh > CRefAt<float>(sPad, padBase + threshOff)));
+        }
+    }
+
+    const std::size_t mapIdx = static_cast<std::size_t>(padIdx) * 0x234U + actionIdx;
+    const std::uint32_t bit = CRefAt<std::uint32_t>(sPad, 0x10F4U + mapIdx * 4U);
+    if (((CRefAt<std::uint32_t>(sPad, padBase + 0xDA0U) >> (bit & 31U)) & 1U) == 0U) return 0U;
+    return static_cast<std::uint8_t>(
+        !(thresh > CRefAt<float>(sPad, padBase + 0xDD0U + static_cast<std::size_t>(bit) * 4U)));
+}
+
+bool IsHostKbMouseBlockedByPad() {
+    const void* sPad = ReadGlobalPtr(g_base, kRvaGlobalSMhPad);
+    return !sPad || (CRefAt<std::uint32_t>(sPad, 0xE58U) & 2U) != 0U ||
+           (CRefAt<std::uint32_t>(sPad, 0xE78U) & 2U) != 0U;
+}
+
 std::uint8_t __fastcall Detour_SMhKbIsActionHeldThresh(void* kb, std::uint32_t actionIdx, float thresh) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return 0U;
+    if (IsInAllyExecContext() || !kb || IsHostKbMouseBlockedByPad()) return 0U;
 
-    // The native keyboard prologue reads sMhPad via RIP-relative addressing.
-    void* sPad = ReadGlobalPtr(g_base, kRvaGlobalSMhPad);
-    if (!kb || !sPad) return 0U;
-    if (((CRefAt<std::uint32_t>(sPad, 0xE58U) >> 1) & 1U) != 0U ||
-        ((CRefAt<std::uint32_t>(sPad, 0xE78U) >> 1) & 1U) != 0U) {
-        return 0U;
-    }
     return static_cast<std::uint8_t>(
         thresh <= CRefAt<float>(kb, 0x1420U + static_cast<std::size_t>(actionIdx) * 4U));
+}
+
+std::uint8_t __fastcall Detour_SMhKbIsActionDown(void* kb, std::uint32_t actionIdx) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext() || !kb || IsHostKbMouseBlockedByPad()) return 0U;
+
+    const std::size_t wordOff = 0x13E0U + static_cast<std::size_t>(actionIdx >> 5U) * 4U;
+    return static_cast<std::uint8_t>((CRefAt<std::uint32_t>(kb, wordOff) >> (actionIdx & 31U)) & 1U);
+}
+
+std::uint8_t __fastcall Detour_SMhMouseIsActionDown(void* mouse, std::uint32_t actionIdx) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext() || !mouse || IsHostKbMouseBlockedByPad()) return 0U;
+
+    const std::uint64_t count = CRefAt<std::uint64_t>(mouse, 0x450U + (static_cast<std::size_t>(actionIdx) << 5U));
+    if (count == 0ULL) return 0U;
+
+    const auto* maskTable = reinterpret_cast<const std::uint32_t*>(g_base + kRvaDataMouseBtnMaskTable);
+    const std::size_t baseSlot = static_cast<std::size_t>(actionIdx) * 8U + 0x110U;
+    std::uint8_t hit = 0U;
+    for (std::uint32_t i = 0U; static_cast<std::uint64_t>(i) < count; ++i) {
+        const std::int32_t code = CRefAt<std::int32_t>(mouse, (baseSlot + static_cast<std::size_t>(i)) * 4U);
+        if (code < 0) continue;
+        if (code == 5) return (CRefAt<std::int32_t>(mouse, 0x17CU) > 0) ? 1U : 0U;
+        if (code == 6) return ((CRefAt<std::uint32_t>(mouse, 0x17CU) >> 31U) != 0U) ? 1U : 0U;
+        if (hit == 0U && (CRefAt<std::uint32_t>(mouse, 0x180U) & maskTable[code]) != 0U) hit = 1U;
+    }
+    return hit;
 }
 
 std::uint8_t __fastcall Detour_SMhMouseIsActionHeldThresh(void* mouse, std::uint32_t actionIdx, float thresh) {
@@ -2089,6 +2043,9 @@ void __fastcall Detour_SMhTelemetryRecord(void* mgr, std::uint32_t idx) {
 
 bool RemoveAllHooksInternal() {
     bool allRestored = true;
+    allRestored = RemoveHook(g_hk_smhmouse_is_action_down) && allRestored;
+    allRestored = RemoveHook(g_hk_smhkb_is_action_down) && allRestored;
+    allRestored = RemoveHook(g_hk_smhpad_is_btn_held_thresh) && allRestored;
     allRestored = RemoveHook(g_hk_smhmouse_is_action_held_thresh) && allRestored;
     allRestored = RemoveHook(g_hk_smhkb_is_action_held_thresh) && allRestored;
     allRestored = RemoveHook(g_hk_squest_add_monster_damage) && allRestored;
@@ -2843,6 +2800,21 @@ bool InstallAllHooks() {
         kPrologueSMhMouseIsActionHeldThresh, sizeof(kPrologueSMhMouseIsActionHeldThresh),
         reinterpret_cast<void*>(&Detour_SMhMouseIsActionHeldThresh),
         reinterpret_cast<void**>(&g_orig_smhmouse_is_action_held_thresh));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_smhpad_is_btn_held_thresh, "sMhPad::isBtnHeldThresh", g_base + kRvaHookSMhPadIsBtnHeldThresh,
+        kPrologueSMhPadIsBtnHeldThresh, sizeof(kPrologueSMhPadIsBtnHeldThresh),
+        reinterpret_cast<void*>(&Detour_SMhPadIsBtnHeldThresh));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_smhkb_is_action_down, "sMhKb::isActionDown", g_base + kRvaHookSMhKbIsActionDown,
+        kPrologueSMhKbIsActionDown, sizeof(kPrologueSMhKbIsActionDown),
+        reinterpret_cast<void*>(&Detour_SMhKbIsActionDown));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_smhmouse_is_action_down, "sMhMouse::isActionDown", g_base + kRvaHookSMhMouseIsActionDown,
+        kPrologueSMhMouseIsActionDown, sizeof(kPrologueSMhMouseIsActionDown),
+        reinterpret_cast<void*>(&Detour_SMhMouseIsActionDown));
 
     if (!ok) {
         SetOrigRequestItemFn(nullptr);
