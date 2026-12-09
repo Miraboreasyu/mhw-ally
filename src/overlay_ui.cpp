@@ -232,7 +232,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
 
     ui->SameLine(0.0f, 8.0f * uiScale);
     char hdr[112];
-    std::snprintf(hdr, sizeof(hdr), "Area: st%d  |  v0.7.0 (Multi-Context[4] / Focus / Gamepad)", areaId);
+    std::snprintf(hdr, sizeof(hdr), "Area: st%d  |  v0.8.0 (Multi-Context[4] / Focus / Native HUD)", areaId);
     ui->Text(hdr);
 
     // ---- Lifecycle ----

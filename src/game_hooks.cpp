@@ -1,5 +1,6 @@
 #include "game_hooks.h"
 
+#include "ally_hud.h"
 #include "ally_input.h"
 #include "ally_interact.h"
 #include "ally_lifecycle.h"
@@ -97,6 +98,23 @@ constexpr std::uint8_t kPrologueSTimeKillEffects[17] = {
 constexpr std::uint8_t kPrologueUPlayerResetState[19] = {
     0x48, 0x8B, 0xC4, 0x55, 0x53, 0x57, 0x41, 0x54, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0xE8, 0x00, 0x00, 0x00
 };
+constexpr std::uint8_t kPrologueUMhGuiMove[15] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x8B, 0x81, 0x04, 0x1D,
+    0x00, 0x00, 0x48, 0x8B, 0xD9
+};
+constexpr std::uint8_t kPrologueUMhGuiMoveAfter[19] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x55, 0x48, 0x8D,
+    0x68, 0xB8, 0x48, 0x81, 0xEC, 0x40, 0x01, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSMhGuiProcessRadialItem[19] = {
+    0x40, 0x57, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x89, 0x5C, 0x24,
+    0x68, 0x48, 0x8B, 0xF9, 0x48, 0x89, 0x74, 0x24, 0x48
+};
+constexpr std::uint8_t kPrologueSMhGuiUpdateItemBar[16] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10,
+    0x48, 0x89, 0x74, 0x24, 0x18, 0x57
+};
+
 constexpr std::uint8_t kPrologueSMhGuiSelectAmmo[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0xFA, 0x48, 0x8B, 0xD9
 };
@@ -570,6 +588,15 @@ InlineHook g_hk_smhcamera_move;
 FnVoidPtr_t g_orig_smhcamera_move = nullptr;
 InlineHook g_hk_scamera_draw;
 FnSCameraDraw_t g_orig_scamera_draw = nullptr;
+InlineHook g_hk_umhgui_move;
+FnVoidPtr_t g_orig_umhgui_move = nullptr;
+InlineHook g_hk_umhgui_move_after;
+FnVoidPtr_t g_orig_umhgui_move_after = nullptr;
+InlineHook g_hk_smhgui_process_radial_item;
+FnVoidPtr_t g_orig_smhgui_process_radial_item = nullptr;
+InlineHook g_hk_smhgui_update_item_bar;
+FnVoidPtr_t g_orig_smhgui_update_item_bar = nullptr;
+
 InlineHook g_hk_plmaster_read_pad;
 FnVoidPtr_t g_orig_plmaster_read_pad = nullptr;
 
@@ -690,6 +717,7 @@ void __fastcall Detour_UPlayerInit(void* pl) {
 }
 
 LocalPlayerContext* VirtualInputContext() {
+    if (IsInHudFocusScope()) return nullptr;
     auto* slot = CurrentAllyContext();
     return slot && !IsSlotUsingLiveHostInput(*slot) ? slot : nullptr;
 }
@@ -947,6 +975,13 @@ void* __fastcall Detour_GetHmControllerIfMainPlayer(void* pl) {
     DetourActiveGuard guard;
     if (!pl) return nullptr;
     void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
+    if (auto* hudCtx = CurrentHudFocusContext()) {
+        if (hudCtx->IsHost()) {
+            return IsHostMainPlayer(sPl, pl) ? CRefAt<void*>(pl, kOffUPlayerHmCtrl) : nullptr;
+        }
+        return pl == hudCtx->identity.player.load(std::memory_order_acquire)
+            ? hudCtx->identity.ctrl.load(std::memory_order_acquire) : nullptr;
+    }
     if (IsHostMainPlayer(sPl, pl)) {
         return CRefAt<void*>(pl, kOffUPlayerHmCtrl);
     }
@@ -985,6 +1020,11 @@ std::uint8_t __fastcall Detour_SPlayerIsMainPlayer(void* sPl, void* pl) {
     auto* ctx = g_players.FindAllyByPlayer(pl);
     if (callerRva == 0x20864DBU) {
         SetShellDamageSourceContext(ctx);
+    }
+    if (auto* hudCtx = CurrentHudFocusContext()) {
+        void* targetPl = hudCtx->IsHost()
+            ? GetHostMainPlayer(sPl) : hudCtx->identity.player.load(std::memory_order_acquire);
+        return (targetPl && pl == targetPl) ? 1U : 0U;
     }
     if (IsHostMainPlayer(sPl, pl)) return 1U;
     if (!ctx) return 0U;
@@ -1171,9 +1211,44 @@ void __fastcall Detour_UPlayerResetState(void* pl, std::uint8_t isInit) {
     g_orig_uplayer_reset_state(pl, isInit);
 }
 
+void __fastcall Detour_UMhGuiMove(void* gui) {
+    DetourActiveGuard guard;
+    const auto kind = ClassifyHudUnit(gui);
+    if (kind == HudUnitKind::None || g_shutting_down.load(std::memory_order_acquire)) {
+        g_orig_umhgui_move(gui);
+        return;
+    }
+    auto* target = g_focus.GetViewFocusContext();
+    HudFocusScope hudScope(target);
+    PrepareHudUnitForFocus(gui, kind, *target);
+    g_orig_umhgui_move(gui);
+}
+
+void __fastcall Detour_UMhGuiMoveAfter(void* gui) {
+    DetourActiveGuard guard;
+    const bool focusHud = !g_shutting_down.load(std::memory_order_acquire) &&
+                          ClassifyHudUnit(gui) != HudUnitKind::None;
+    HudFocusScope hudScope(focusHud ? g_focus.GetViewFocusContext() : nullptr);
+    g_orig_umhgui_move_after(gui);
+}
+
+void __fastcall Detour_SMhGuiProcessRadialItem(void* sGui) {
+    DetourActiveGuard guard;
+    const bool focusHud = !g_shutting_down.load(std::memory_order_acquire) && g_focus.IsControllingAlly();
+    HudFocusScope hudScope(focusHud ? g_focus.GetControlFocusContext() : nullptr);
+    g_orig_smhgui_process_radial_item(sGui);
+}
+
+void __fastcall Detour_SMhGuiUpdateItemBar(void* sGui) {
+    DetourActiveGuard guard;
+    const bool focusHud = !g_shutting_down.load(std::memory_order_acquire) && g_focus.IsViewingAlly();
+    HudFocusScope hudScope(focusHud ? g_focus.GetViewFocusContext() : nullptr);
+    g_orig_smhgui_update_item_bar(sGui);
+}
+
 void __fastcall Detour_SMhGuiSelectAmmoItem(void* sGui, std::uint32_t ammoItemId) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) {
+    if (!IsCurrentContextViewFocus()) {
         return;
     }
     g_orig_smhgui_select_ammo(sGui, ammoItemId);
@@ -1409,12 +1484,12 @@ void __fastcall Detour_SActBtnPushCandidate(void* sActBtn, void* passiveObj, con
 
 void __fastcall Detour_SActBtnHudReset(void* hud) {
     DetourActiveGuard guard;
-    if (!IsInAllyExecContext()) g_orig_sactbtn_hud_reset(hud);
+    if (!!IsCurrentContextViewFocus()) g_orig_sactbtn_hud_reset(hud);
 }
 
 void __fastcall Detour_SActBtnHudSetVis(void* hud, std::uint8_t visible) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext() || !hud) return;
+    if (!IsCurrentContextViewFocus() || !hud) return;
     void* unit = CRefAt<void*>(hud, 0x30U);
     if (!unit || !IsUnitLive(unit)) return;
     auto& flags = RefAt<std::uint32_t>(unit, 0x14U);
@@ -1424,13 +1499,14 @@ void __fastcall Detour_SActBtnHudSetVis(void* hud, std::uint8_t visible) {
 
 std::uint8_t __fastcall Detour_SMhGuiActBtnBlocked(void* sGui) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return 1U;
+    if (!IsCurrentContextViewFocus()) return 1U;
     return g_orig_smhgui_actbtn_blocked(sGui);
 }
 
 void __fastcall Detour_SMhGuiActBtnCycleIcon(void* sGui, std::uint32_t dir) {
     DetourActiveGuard guard;
-    if (!IsInAllyExecContext()) g_orig_smhgui_actbtn_cycle_icon(sGui, dir);
+    if (!IsCurrentContextViewFocus()) return;
+    g_orig_smhgui_actbtn_cycle_icon(sGui, dir);
 }
 
 std::uint8_t __fastcall Detour_SInputActBtnCycle(std::uint32_t actionIdx) {
@@ -1527,25 +1603,25 @@ void __fastcall Detour_SMhPadRumbleB(void* sPad, void* p2) {
 
 void __fastcall Detour_SMhGuiNotify(void* sGui, std::int32_t notifyId, std::uint8_t p3) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_smhgui_notify(sGui, notifyId, p3);
 }
 
 void __fastcall Detour_SMhGuiPopup(void* sGui, std::uint64_t p2, void* p3) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_smhgui_popup(sGui, p2, p3);
 }
 
 void __fastcall Detour_SMhGuiPopup2(void* sGui, void* p2, void* p3, void* p4, std::uint8_t p5) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_smhgui_popup2(sGui, p2, p3, p4, p5);
 }
 
 void __fastcall Detour_SMhGuiItemToast(void* sGui, void* p2) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_smhgui_item_toast(sGui, p2);
 }
 
@@ -1558,26 +1634,26 @@ void __fastcall Detour_SMhGuiOpenStartMenu(void* sGui, void* p2, void* p3, std::
 void __fastcall Detour_SMhGuiDisplayPopup(void* sGui, const char* msg, float p3, float p4,
                                         std::uint8_t p5, float p6, float p7) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_smhgui_display_popup(sGui, msg, p3, p4, p5, p6, p7);
 }
 
 void __fastcall Detour_SScreenBlurSetA(void* blur, float p2, std::uint32_t p3) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_sscreenblur_set_a(blur, p2, p3);
 }
 
 void __fastcall Detour_SScreenBlurSetB(void* blur, float p2, std::uint32_t p3) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_sscreenblur_set_b(blur, p2, p3);
 }
 
 void __fastcall Detour_SScreenBlurSetC(void* blur, float p2, float p3, float p4,
                                        std::uint32_t p5, std::uint32_t p6) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return;
+    if (!IsCurrentContextViewFocus()) return;
     g_orig_sscreenblur_set_c(blur, p2, p3, p4, p5, p6);
 }
 
@@ -2210,6 +2286,10 @@ void __fastcall Detour_SMhTelemetryRecord(void* mgr, std::uint32_t idx) {
 
 bool RemoveAllHooksInternal() {
     bool allRestored = true;
+    allRestored = RemoveHook(g_hk_smhgui_update_item_bar) && allRestored;
+    allRestored = RemoveHook(g_hk_smhgui_process_radial_item) && allRestored;
+    allRestored = RemoveHook(g_hk_umhgui_move_after) && allRestored;
+    allRestored = RemoveHook(g_hk_umhgui_move) && allRestored;
     allRestored = RemoveHook(g_hk_plmaster_read_pad) && allRestored;
     allRestored = RemoveHook(g_hk_scamera_draw) && allRestored;
     allRestored = RemoveHook(g_hk_smhcamera_move) && allRestored;
@@ -3069,6 +3149,30 @@ bool InstallAllHooks() {
         kProloguePlMasterReadPad, sizeof(kProloguePlMasterReadPad),
         reinterpret_cast<void*>(&Detour_PlMasterReadPad),
         reinterpret_cast<void**>(&g_orig_plmaster_read_pad));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_umhgui_move, "uMhGUI::move", g_base + kRvaHookUMhGuiMove,
+        kPrologueUMhGuiMove, sizeof(kPrologueUMhGuiMove),
+        reinterpret_cast<void*>(&Detour_UMhGuiMove),
+        reinterpret_cast<void**>(&g_orig_umhgui_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_umhgui_move_after, "uMhGUI::moveAfter", g_base + kRvaHookUMhGuiMoveAfter,
+        kPrologueUMhGuiMoveAfter, sizeof(kPrologueUMhGuiMoveAfter),
+        reinterpret_cast<void*>(&Detour_UMhGuiMoveAfter),
+        reinterpret_cast<void**>(&g_orig_umhgui_move_after));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhgui_process_radial_item, "sMhGUI::processRadialItem", g_base + kRvaHookSMhGuiProcessRadialItem,
+        kPrologueSMhGuiProcessRadialItem, sizeof(kPrologueSMhGuiProcessRadialItem),
+        reinterpret_cast<void*>(&Detour_SMhGuiProcessRadialItem),
+        reinterpret_cast<void**>(&g_orig_smhgui_process_radial_item));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhgui_update_item_bar, "sMhGUI::updateItemBar", g_base + kRvaHookSMhGuiUpdateItemBar,
+        kPrologueSMhGuiUpdateItemBar, sizeof(kPrologueSMhGuiUpdateItemBar),
+        reinterpret_cast<void*>(&Detour_SMhGuiUpdateItemBar),
+        reinterpret_cast<void**>(&g_orig_smhgui_update_item_bar));
 
     if (!ok) {
         SetOrigRequestItemFn(nullptr);

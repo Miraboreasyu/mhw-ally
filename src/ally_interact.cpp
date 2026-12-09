@@ -81,6 +81,13 @@ void ClearSActBtnSelection(LocalPlayerContext& ctx, bool keepKind = false) {
     if (!keepKind) ctx.telemetry.last_interact_kind.store(kInteractNone, std::memory_order_relaxed);
 }
 
+void HideSActBtnHudForViewedAlly(const LocalPlayerContext& ctx, const void* sActBtn) {
+    if (&ctx != g_focus.GetViewFocusContext() || !g_focus.IsViewingAlly()) return;
+    void* hud = CRefAt<void*>(sActBtn, kOffSActBtnHud);
+    void* unit = hud ? CRefAt<void*>(hud, 0x30U) : nullptr;
+    if (IsUnitLive(unit)) RefAt<std::uint32_t>(unit, 0x14U) &= ~0x10U;
+}
+
 std::uint32_t NextPrivateRand32Locked(LocalPlayerContext& ctx, const void* saltPtr) {
     // Decode the stored state so Slot 1 keeps its original random sequence.
     constexpr std::uint64_t kStateMask = 0x9E3779B97F4A7C15ULL;
@@ -1121,6 +1128,7 @@ void RunAllySActBtnMove(LocalPlayerContext& ctx, void* sActBtn, FnVoidPtr_t orig
                          candidates.end());
     }
     if (candidates.empty()) {
+        HideSActBtnHudForViewedAlly(ctx, sActBtn);
         ClearSActBtnSelection(ctx);
         return;
     }
@@ -1147,6 +1155,7 @@ void RunAllySActBtnMove(LocalPlayerContext& ctx, void* sActBtn, FnVoidPtr_t orig
         }
     }
     if (!ranNativeMove) {
+        HideSActBtnHudForViewedAlly(ctx, sActBtn);
         ClearSActBtnSelection(ctx);
         return;
     }

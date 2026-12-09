@@ -47,13 +47,44 @@ constexpr std::uintptr_t kRvaDtiUGm063_200           = 0x4F8C5B0U; // &uGm063_20
 constexpr std::uintptr_t kRvaDtiUGm063               = 0x4F8C5E8U; // &uGm063::DTI::Instance (+0x08 -> "uGm063")
 constexpr std::uintptr_t kRvaDtiPlMaster             = 0x4F9F158U; // &cHumanControllerPlMaster::DTI::Instance (for MtDefaultAllocator::Free)
 constexpr std::uintptr_t kRvaDtiUEmDetachParts       = 0x5021F50U; // &uEmDetachParts::DTI::Instance (+0x08 -> "uEmDetachParts")
+constexpr std::uintptr_t kRvaDtiCpHealthManager               = 0x4FA0940U;
+constexpr std::uintptr_t kRvaDtiCpHmDamageCheck               = 0x4FA0980U;
+constexpr std::uintptr_t kRvaDtiCpStaminaController           = 0x4FA3720U;
+
+// Native HUD unit vtables.
+constexpr std::uintptr_t kRvaVftUGuiHudGauge                  = 0x34708A8U;
+constexpr std::uintptr_t kRvaVftUGuiHudExGauge                = 0x3470218U;
+constexpr std::uintptr_t kRvaVftUGuiHudItemWindow             = 0x3471BE0U;
+constexpr std::uintptr_t kRvaVftUGuiHudBowLockOn              = 0x346F470U;
+constexpr std::uintptr_t kRvaVftUGuiHudBowgunLockOn           = 0x346EEC0U;
+constexpr std::uintptr_t kRvaVftUGuiHudRodLockOn              = 0x34768B0U;
+constexpr std::uintptr_t kRvaVftUGuiHudItemRingShortcut       = 0x2FAAA08U;
+constexpr std::uintptr_t kRvaVftUGuiHudItemRingShortcutPC     = 0x2FAAD10U;
+constexpr std::uintptr_t kRvaVftUGuiHudSlinger                = 0x3476C50U;
+constexpr std::uintptr_t kRvaVftUGuiHudRadar                  = 0x3475230U;
+constexpr std::uintptr_t kRvaVftUGuiHudName                   = 0x34728E8U;
+constexpr std::uintptr_t kRvaVftUGuiHudNameHead               = 0x3472FA8U;
+constexpr std::uintptr_t kRvaVftUGuiHudIconHead               = 0x3471398U;
+constexpr std::uintptr_t kRvaVftUGuiHudOperations             = 0x3473430U;
+constexpr std::uintptr_t kRvaVftUGuiHudLockOn                 = 0x34724B8U;
+constexpr std::uintptr_t kRvaVftUGuiHudWeaponLockOn           = 0x3216A18U;
+constexpr std::uintptr_t kRvaVftUGuiHudBallistaLockOn         = 0x3214AD0U;
+constexpr std::uintptr_t kRvaVftUGuiHudTargetCamera           = 0x34770B0U;
+constexpr std::uintptr_t kRvaVftUGuiHudPopIcon                = 0x34738C0U;
+constexpr std::uintptr_t kRvaVftUGuiHudPopInfo                = 0x3473E08U;
+constexpr std::uintptr_t kRvaVftUGuiHudRideGauge              = 0x3476428U;
+constexpr std::uintptr_t kRvaVftUGuiHudFrost                  = 0x2FAA538U;
+constexpr std::uintptr_t kRvaVftUGuiHudActiveSkill            = 0x346EB20U;
+constexpr std::uintptr_t kRvaVftUGuiHudDamage                 = 0x346FE00U;
+constexpr std::uintptr_t kRvaVftUGuiHudBinoculars             = 0x3214E98U;
+
 constexpr std::uintptr_t kRvaDtiUGm000               = 0x5028B40U; // &uGm000::DTI::Instance (verified at 0x141CF1205)
 constexpr std::uintptr_t kRvaDtiUMhCamera            = 0x502CCC0U; // &uMhCamera::DTI::Instance
 constexpr std::uintptr_t kRvaPtrUMhCameraDtiName     = 0x502CCC8U; // PTR_s_uMhCamera ("uMhCamera")
 constexpr std::uintptr_t kRvaFloatCmdRStickNeg      = 0x2E4FE70U; // -1.0f for keyboard left/up
 constexpr std::uintptr_t kRvaFloatCmdRStickPos      = 0x2E4FE58U; // +1.0f for keyboard right/down
 
-// Engine call targets (183 total — all verified exact function starts in mhw.db & text_1523.bin)
+// Engine call targets (187 total — all verified exact function starts in mhw.db & text_1523.bin)
 constexpr std::uintptr_t kRvaFnSPlayerAllocSlot          = 0x1B454F0U; // bool(sPlayer*, u64 id, u64 unk80, int memberIdx)
 constexpr std::uintptr_t kRvaFnSPlayerGetAvailableIdx    = 0x1B417C0U; // u64(sPlayer*, int memberIdx, u32 session) (-1 if free)
 constexpr std::uintptr_t kRvaFnSPlayerSubmitTickets      = 0x1B485B0U; // void(sPlayer*, u64 id, void* createInfo, int* outMask, void* unk)
@@ -181,6 +212,10 @@ constexpr std::uintptr_t kRvaFnUPlayerGetIndexInSession  = 0x2038C30U; // int32_
 constexpr std::uintptr_t kRvaFnUPlayerRefreshQuestMotion = 0x2039730U; // void(void* pl)
 constexpr std::uintptr_t kRvaFnUPlayerRefreshAreaFlags   = 0x2045E10U; // void(void* pl)
 constexpr std::uintptr_t kRvaFnMtDefaultAllocatorGet     = 0x216F3F0U; // void*(const void* dti)
+constexpr std::uintptr_t kRvaFnCompMgrFind                    = 0x2227D10U; // void*(void* compMgr, const void* dti, std::uint32_t idx) (cComponentManager::find)
+constexpr std::uintptr_t kRvaFnHealthMgrGetMaxHp              = 0x1216920U; // float(void* healthMgr) (cpHealthManager::GetMaxHP)
+constexpr std::uintptr_t kRvaFnHudItemWinRefreshItems         = 0x1E2E620U; // void(void* itemWin) (uGUIHudItemWindow::refreshItems)
+constexpr std::uintptr_t kRvaFnHudItemWinRefreshAmmo          = 0x1E2EE10U; // void(void* itemWin) (uGUIHudItemWindow::refreshAmmo)
 constexpr std::uintptr_t kRvaFnCUnitRefAssign            = 0x2229160U; // void(void* csMgr, void* unit, void* refSlot)
 constexpr std::uintptr_t kRvaFnCUnitRefGetMgr            = 0x2229230U; // void*()
 
@@ -248,7 +283,12 @@ constexpr std::uintptr_t kRvaFnCamInterpUpdate           = 0x136ECF0U; // void(v
 constexpr std::uintptr_t kRvaFnUPlayerAttachCamera       = 0x1F725A0U; // void(void* uPlayer, void* uMhCam)
 constexpr std::uintptr_t kRvaFnUMhCamApplyViewPreset     = 0x1FA0FE0U; // void(void* uMhCam, uint32_t presetIdx)
 
-// Hook sites (117 total, 97 Trampoline and 20 DirectReplace)
+// Hook sites (124 total, 104 Trampoline and 20 DirectReplace)
+constexpr std::uintptr_t kRvaHookUMhGuiMove                   = 0x1FB6A70U; // void(void*) (uMhGUI::move)
+constexpr std::uintptr_t kRvaHookUMhGuiMoveAfter              = 0x1FB72D0U; // void(void*) (uMhGUI::moveAfter)
+constexpr std::uintptr_t kRvaHookSMhGuiProcessRadialItem      = 0x1AEA0F0U; // void(void*) (sMhGUI::processRadialItem)
+constexpr std::uintptr_t kRvaHookSMhGuiUpdateItemBar          = 0x1AE99C0U; // void(void*) (sMhGUI::updateItemBar)
+
 constexpr std::uintptr_t kRvaHookSPlayerTick             = 0x1B42FD0U; // void(sPlayer*)
 constexpr std::uintptr_t kRvaHookSPlayerGetMainPlayer    = 0x1B42010U; // void*(sPlayer*)
 constexpr std::uintptr_t kRvaHookSPlayerIsMainPlayer     = 0x1B42DA0U; // u8(sPlayer*, uPlayer*)
@@ -440,6 +480,9 @@ constexpr std::size_t kOffUPlayerStaminaMgr              = 0x7638U;  // cpStamin
 constexpr std::size_t kOffStamMgrRuntimeMax              = 0x74U;    // float canonical runtime stamina cap (cpStaminaController)
 constexpr std::size_t kOffUPlayerDmgCheck                = 0x7658U;  // cpHmDamageCheck* (+0x6C reactionId)
 constexpr std::size_t kOffUPlayerWpDrawn                 = 0x76A8U;  // uint8_t (1 = weapon drawn)
+constexpr std::size_t kOffSActBtnHud     = 0x3AC40U; // sActBtnHud* on sActBtn
+constexpr std::size_t kOffUMhGuiState    = 0x1D04U;  // int32_t, set after onSetupGui
+constexpr std::size_t kOffUPlayerCompMgr = 0x70U;    // embedded cComponentManager
 constexpr std::size_t kOffUPlayerCurWeapon               = 0x76B0U;  // uWeaponMain*
 constexpr std::size_t kOffUPlayerWpParam                 = 0x7810U;  // cWpXXParam*
 constexpr std::size_t kOffUPlayerStatusMgr               = 0x7D20U;  // cHumStatusManager*
@@ -783,6 +826,8 @@ using FnSaveSetTutorialBit_t        = void(__fastcall*)(void* save, std::uint32_
 using FnSPlayerRegStickShell_t      = void(__fastcall*)(void* sPl, void* shell, std::uint64_t type, void* attachUnit,
                                                         std::uint32_t p5, std::uint32_t p6, const void* mat, std::uint8_t p8);
 using FnUShellSetBombDetonate_t     = void(__fastcall*)(void* shell, std::uint32_t explIdx, std::uint64_t hitKind, void* hitSource);
+using FnCompMgrFind_t                = void*(__fastcall*)(void* compMgr, const void* dti, std::uint32_t idx);
+using FnHealthMgrGetMaxHp_t          = float(__fastcall*)(void* healthMgr);
 using FnCUnitRefGetMgr_t            = void*(__fastcall*)();
 using FnCUnitRefAssign_t            = void(__fastcall*)(void* csMgr, void* unit, void* refSlot);
 using FnUGuiCraftExecute_t          = void(__fastcall*)(void* uiCraft, std::int32_t count);

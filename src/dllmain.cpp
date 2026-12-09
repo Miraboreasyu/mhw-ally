@@ -1,6 +1,6 @@
 // ============================================================================
 //  mhw_ally.dll — MHW:I 15.23 (Steam Build 421810 / 15539686)
-//  Offline AI Support Hunter / Independent 2nd uPlayer (v0.7.0)
+//  Offline AI Support Hunter / Independent 2nd uPlayer (v0.8.0)
 // ============================================================================
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include "ally_api.h"
+#include "ally_hud.h"
 #include "ally_lifecycle.h"
 #include "ally_state.h"
 #include "game_hooks.h"
@@ -44,7 +45,7 @@ DWORD WINAPI InitThreadProc(LPVOID) {
 
     OpenLog(g_self_mod);
     g_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    Logf("[INIT] mhw_ally.dll v0.7.0 starting (base=0x%llX).", static_cast<unsigned long long>(g_base));
+    Logf("[INIT] mhw_ally.dll v0.8.0 starting (base=0x%llX).", static_cast<unsigned long long>(g_base));
 
     WaitForGameCodeReady();
 
@@ -83,6 +84,7 @@ void ShutdownCleanExternal() {
     ShutdownAllyApi();
     UnregisterOverlayTab();
     RestoreAllAllyVtablesForUnload();
+    RebindAllTrackedHudToHost();
     UninstallAllHooks();
     RestoreMoveLine10Threading();
 
@@ -97,6 +99,7 @@ void ShutdownLoaderLockSafe() {
     // Avoids WaitForSingleObject(g_init_thread), Sleep, cross-DLL UnregisterOverlayTab,
     // VirtualFree/UninstallAllHooks, and CloseLog/fclose to prevent loader-lock deadlocks/races.
     g_shutting_down.store(true, std::memory_order_release);
+    ClearTrackedHudUnits();
     if (!g_shutdown_started.exchange(true, std::memory_order_acq_rel)) {
         RestoreAllAllyVtablesForUnload();
         RestoreMoveLine10Threading();

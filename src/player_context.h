@@ -76,7 +76,8 @@ enum class PlayerDriverKind : std::int32_t {
 enum SimExecFlags : std::uint32_t {
     kSimFlagNone = 0U,
     kSimFlagUseVirtualCam = 1U << 0,
-    kSimFlagSuppressHostInput = 1U << 1
+    kSimFlagSuppressHostInput = 1U << 1,
+    kSimFlagHudFocus = 1U << 2
 };
 
 struct PlayerIdentityState {
@@ -442,6 +443,11 @@ LocalPlayerContext* CurrentSimContext() noexcept;
 LocalPlayerContext* CurrentAllyContext() noexcept;
 inline bool IsInAllyExecContext() noexcept { return CurrentAllyContext() != nullptr; }
 
+bool IsInHudFocusScope() noexcept;
+LocalPlayerContext* CurrentHudFocusContext() noexcept;
+bool IsCurrentContextViewFocus() noexcept;
+bool IsCurrentContextControlFocus() noexcept;
+
 class SimContextScope {
 public:
     explicit SimContextScope(LocalPlayerContext* ctx, std::uint32_t flags = kSimFlagNone,
@@ -452,6 +458,16 @@ public:
 
 private:
     bool pushed_;
+};
+
+class HudFocusScope {
+public:
+    explicit HudFocusScope(LocalPlayerContext* ctx) noexcept : scope_(ctx, kSimFlagHudFocus) {}
+    HudFocusScope(const HudFocusScope&) = delete;
+    HudFocusScope& operator=(const HudFocusScope&) = delete;
+
+private:
+    SimContextScope scope_;
 };
 
 class HostSimContextScope {

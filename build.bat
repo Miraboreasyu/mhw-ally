@@ -35,6 +35,7 @@ cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNI
     "src\ally_pouch.cpp" ^
     "src\ally_input.cpp" ^
     "src\ally_interact.cpp" ^
+    "src\ally_hud.cpp" ^
     "src\ally_sim.cpp" ^
     "src\ally_lifecycle.cpp" ^
     "src\game_hooks.cpp" ^

@@ -1,5 +1,6 @@
 #include "ally_lifecycle.h"
 
+#include "ally_hud.h"
 #include "ally_input.h"
 #include "ally_interact.h"
 #include "ally_pouch.h"
@@ -665,6 +666,7 @@ void DefaultNonMirrorOffset(std::uint32_t slotId, float& outX, float& outZ) {
 void DespawnAllyMainThread(LocalPlayerContext& ctx, const char* reason) {
     const auto prevState = ctx.identity.state.exchange(kStateIdle, std::memory_order_acq_rel);
     g_focus.ClearIfSlot(ctx.identity.slot_id);
+    RebindAllTrackedHudToHost();
     void* pl   = ctx.identity.player.exchange(nullptr, std::memory_order_acq_rel);
     void* ctrl = ctx.identity.ctrl.exchange(nullptr, std::memory_order_acq_rel);
     void* cam  = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
@@ -1266,6 +1268,11 @@ void TickAllyLifecyclePost(void* sPl) {
 
 void DespawnAllAlliesMainThread(const char* reason) {
     g_focus.ResetToHost();
+    RebindAllTrackedHudToHost();
+    if (reason && (std::strcmp(reason, "stage_finalize") == 0 ||
+                   std::strcmp(reason, "lobby_finalize") == 0)) {
+        ClearTrackedHudUnits();
+    }
     g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
         if (ctx.IsNonIdle()) DespawnAllyMainThread(ctx, reason);
     });

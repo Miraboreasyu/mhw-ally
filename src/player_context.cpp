@@ -544,6 +544,24 @@ LocalPlayerContext* CurrentAllyContext() noexcept {
     return ctx && !ctx->IsHost() ? ctx : nullptr;
 }
 
+bool IsInHudFocusScope() noexcept {
+    return sim.depth > 0U && (sim.stack[sim.depth - 1U].flags & kSimFlagHudFocus) != 0U;
+}
+
+LocalPlayerContext* CurrentHudFocusContext() noexcept {
+    return IsInHudFocusScope() ? sim.stack[sim.depth - 1U].ctx : nullptr;
+}
+
+bool IsCurrentContextViewFocus() noexcept {
+    const auto* viewCtx = g_focus.GetViewFocusContext();
+    return CurrentAllyContext() == (viewCtx->IsHost() ? nullptr : viewCtx);
+}
+
+bool IsCurrentContextControlFocus() noexcept {
+    const auto* ctrlCtx = g_focus.GetControlFocusContext();
+    return CurrentAllyContext() == (ctrlCtx->IsHost() ? nullptr : ctrlCtx);
+}
+
 SimContextScope::SimContextScope(LocalPlayerContext* ctx, std::uint32_t flags,
                                  float virtualCamYaw) noexcept
     : pushed_(ctx && sim.depth < ThreadSimState::kMaxDepth) {
