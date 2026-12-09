@@ -19,7 +19,7 @@
 namespace mhw_ally {
 namespace {
 
-// Verified 15.23 prologues (exact bytes from text_1523.bin, zero RIP-rel in copied bytes)
+// Verified 15.23 prologues. Trampolines copy only instructions without RIP-relative operands.
 constexpr std::uint8_t kPrologueSPlayerTick[15] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x68, 0x10, 0x48, 0x89, 0x70, 0x18
 };
@@ -289,6 +289,33 @@ constexpr std::uint8_t kPrologueSMhCamAddShake[15] = {
 constexpr std::uint8_t kPrologueUMhCameraMove[15] = {
     0x40, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x8B, 0x81, 0xB0, 0x17, 0x00, 0x00
 };
+constexpr std::uint8_t kPrologueSMhPadGetStickMag[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueSMhPadGetStickX[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueSMhPadGetStickY[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueSMhPadIsRawBtn[19] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x41, 0x8B, 0xC1, 0x41, 0x8B, 0xD8, 0x4C, 0x69, 0xD0, 0xD0, 0x08, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSMhPadIsAction[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
+};
+constexpr std::uint8_t kPrologueSMhPadIsActionHeld[15] = {
+    0x41, 0x8B, 0xC0, 0x4C, 0x8B, 0xC9, 0x4C, 0x69, 0xC0, 0xD0, 0x08, 0x00, 0x00, 0x85, 0xD2
+};
+constexpr std::uint8_t kPrologueCmdRStickSetKbAxes[16] = {
+    0xF3, 0x0F, 0x10, 0x15, 0xF8, 0x1B, 0xC2, 0x01, 0x45, 0x84, 0xC0, 0x74, 0x05, 0x0F, 0x28, 0xCA
+};
+constexpr std::uint8_t kPrologueSQuestIncStatAction[15] = {
+    0x83, 0x79, 0x38, 0x02, 0x75, 0x1A, 0x83, 0x79, 0x54, 0x02, 0x75, 0x14, 0x83, 0xFA, 0x04
+};
+constexpr std::uint8_t kPrologueSMhTelemetryRecord[14] = {
+    0x4C, 0x8B, 0xC1, 0x3B, 0x51, 0x48, 0x73, 0x53, 0x8B, 0xD2, 0x48, 0xC1, 0xE2, 0x05
+};
 
 HookArena g_arena;
 
@@ -380,6 +407,15 @@ InlineHook g_hk_plcamctrl_update_render_dof;
 InlineHook g_hk_smhcam_clear_all_shakes;
 InlineHook g_hk_smhcam_add_shake;
 InlineHook g_hk_umhcamera_move;
+InlineHook g_hk_smhpad_get_stick_mag;
+InlineHook g_hk_smhpad_get_stick_x;
+InlineHook g_hk_smhpad_get_stick_y;
+InlineHook g_hk_smhpad_is_raw_btn;
+InlineHook g_hk_smhpad_is_action;
+InlineHook g_hk_smhpad_is_action_held;
+InlineHook g_hk_cmd_rstick_set_kb_axes;
+InlineHook g_hk_squest_inc_stat_action;
+InlineHook g_hk_smhtelemetry_record;
 
 FnSPlayerTick_t           g_orig_splayer_tick                = nullptr;
 FnSPlayerGetMainPlayer_t  g_orig_splayer_get_main_player     = nullptr;
@@ -458,6 +494,12 @@ FnVoidPtr_t                   g_orig_plcamctrl_update_render_dof   = nullptr;
 FnVoidPtr_t                   g_orig_smhcam_clear_all_shakes       = nullptr;
 FnSMhCamAddShake_t            g_orig_smhcam_add_shake              = nullptr;
 FnVoidPtr_t                   g_orig_umhcamera_move                = nullptr;
+FnSMhPadGetStick_t             g_orig_smhpad_get_stick_mag         = nullptr;
+FnSMhPadGetStick_t             g_orig_smhpad_get_stick_x           = nullptr;
+FnSMhPadGetStick_t             g_orig_smhpad_get_stick_y           = nullptr;
+FnSMhPadIsRawBtn_t             g_orig_smhpad_is_raw_btn            = nullptr;
+FnSMhPadIsAction_t             g_orig_smhpad_is_action             = nullptr;
+FnSMhPadIsAction_t             g_orig_smhpad_is_action_held        = nullptr;
 
 // Sparse shadow cUserData save for P1.1 Control Profile Isolation:
 // Reserves 0x26CC00 B (PAGE_NOACCESS) and commits ONLY the single 4 KB page at +0x140000.
@@ -923,52 +965,12 @@ void __fastcall Detour_HitstopTrigger(void* pl, void* hitInfo, int32_t mode) {
         return;
     }
 
-    void* node = CRefAt<void*>(hitInfo, 0x38U);
-    if (!node) return;
-    void* ap = EngineFn<FnCollNodeGetAttackParam_t>(g_base, kRvaFnCollNodeGetAttackParam)(node);
-    if (!ap) return;
-
-    using FnGetDti_t = void*(__fastcall*)(void*);
-    void** apVft = CRefAt<void**>(ap, 0);
-    if (!apVft || !apVft[4]) return;
-    void* dti = reinterpret_cast<FnGetDti_t>(apVft[4])(ap);
-    void* targetName = ReadGlobalPtr(g_base, kRvaPtrAttackParamPlDtiName);
-    bool isMeleeParam = false;
-    for (void* cur = dti; cur != nullptr; cur = CRefAt<void*>(cur, 0x20U)) {
-        if (CRefAt<void*>(cur, 0x08U) == targetName) {
-            isMeleeParam = true;
-            break;
-        }
-    }
-    if (!isMeleeParam) return;
-
-    bool targetDead = false;
-    void* target = CRefAt<void*>(hitInfo, 0x20U);
-    if (target && IsUnitLive(target) && ((CRefAt<std::uint8_t>(target, kOffUnitTagBit) >> 1) & 1U) != 0) {
-        targetDead = (EngineFn<FnUEnemyIsDead_t>(g_base, kRvaFnUEnemyIsDead)(target) != 0);
-    }
-
-    const void* hsParam = nullptr;
-    if (mode == 0 || mode == 3) {
-        if (CRefAt<std::uint8_t>(ap, 0x1DDU) != 0 && !targetDead) {
-            hsParam = reinterpret_cast<const std::uint8_t*>(ap) + 0x1E0U;
-        }
-    } else if (mode == 1) {
-        if (!targetDead) {
-            hsParam = reinterpret_cast<const std::uint8_t*>(ap) + 0x1E0U;
-        }
-    } else if (mode == 2) {
-        if (!targetDead) {
-            hsParam = reinterpret_cast<const std::uint8_t*>(ap) + 0x200U;
-        }
-    }
-
-    if (hsParam) {
-        EngineFn<FnUPlayerTriggerHitstop_t>(g_base, kRvaFnUPlayerTriggerHitstop)(pl, hsParam);
+    const std::int32_t prevState = CRefAt<std::int32_t>(pl, kOffUPlayerHitstopState);
+    AllyExecContextScope execScope(true);
+    g_orig_hitstop(pl, hitInfo, mode);
+    const std::int32_t curState = CRefAt<std::int32_t>(pl, kOffUPlayerHitstopState);
+    if (curState >= 0 && (prevState < 0 || curState == 0)) {
         g_ally.hitstop_triggers.fetch_add(1, std::memory_order_relaxed);
-    }
-    if (CRefAt<std::uint8_t>(ap, 0x231U) != 0) {
-        RefAt<std::uint8_t>(pl, kOffUPlayerRumbleFlag) = 0;
     }
 }
 
@@ -1927,8 +1929,168 @@ void __fastcall Detour_UMhCameraMove(void* cam) {
     }
 }
 
+struct PadStick {
+    float x;
+    float y;
+};
+
+PadStick ReadAllyPadStick(std::int32_t stickIdx) {
+    const auto& pad = g_ally.virtual_pad;
+    if (stickIdx == 0) {
+        if (pad.mash_trigger && std::hypot(pad.lx, pad.ly) < 0.5f) {
+            return {pad.mash_phase != 0U ? 1.0f : -1.0f, 0.0f};
+        }
+        return {pad.lx, pad.ly};
+    }
+    if (stickIdx == 1) {
+        return {pad.rx, pad.ry};
+    }
+    return {};
+}
+
+constexpr std::uint32_t kAllyPadActionCount = 46U;
+
+bool HasAllyPadAction(std::uint64_t bits, std::uint32_t actionIdx) {
+    return actionIdx < kAllyPadActionCount && ((bits >> actionIdx) & 1ULL) != 0ULL;
+}
+
+float __fastcall Detour_SMhPadGetStickMag(void* sPad, std::int32_t stickIdx, std::int32_t padIdx) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) {
+        return g_orig_smhpad_get_stick_mag(sPad, stickIdx, padIdx);
+    }
+    const auto stick = ReadAllyPadStick(stickIdx);
+    return std::clamp(std::hypot(stick.x, stick.y), 0.0f, 1.0f);
+}
+
+float __fastcall Detour_SMhPadGetStickX(void* sPad, std::int32_t stickIdx, std::int32_t padIdx) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) {
+        return g_orig_smhpad_get_stick_x(sPad, stickIdx, padIdx);
+    }
+    return ReadAllyPadStick(stickIdx).x;
+}
+
+float __fastcall Detour_SMhPadGetStickY(void* sPad, std::int32_t stickIdx, std::int32_t padIdx) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) {
+        return g_orig_smhpad_get_stick_y(sPad, stickIdx, padIdx);
+    }
+    return ReadAllyPadStick(stickIdx).y;
+}
+
+std::uint8_t __fastcall Detour_SMhPadIsRawBtn(void* sPad, std::int32_t layerIdx,
+                                           std::uint32_t rawBitMask, std::int32_t padIdx) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) {
+        return g_orig_smhpad_is_raw_btn(sPad, layerIdx, rawBitMask, padIdx);
+    }
+    if (layerIdx != 0) return 0U;
+
+    const auto& pad = g_ally.virtual_pad;
+    if (pad.mash_trigger && (rawBitMask & 0xF000U) != 0U) return 1U;
+    const std::uint64_t triggers = pad.trig_vpad_bits;
+    if (triggers == 0ULL) return 0U;
+
+    if (sPad) {
+        for (std::uint32_t i = 0U; i < kAllyPadActionCount; ++i) {
+            if (!HasAllyPadAction(triggers, i)) continue;
+            const auto bind = CRefAt<std::uint32_t>(sPad, 0xE90U + i * 4U);
+            if ((bind & 0xFFFFU) != 0xFFFFU && (bind & rawBitMask) != 0U) {
+                return 1U;
+            }
+        }
+        return 0U;
+    }
+
+    struct RawBinding {
+        std::uint32_t action;
+        std::uint32_t mask;
+    };
+    constexpr RawBinding kFallbackBindings[] = {
+        {3U, 0x8000U}, {4U, 0x2000U}, {6U, 0x1000U}, {7U, 0x4000U}
+    };
+    for (const auto& bind : kFallbackBindings) {
+        if (HasAllyPadAction(triggers, bind.action) && (rawBitMask & bind.mask) != 0U) {
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+std::uint8_t __fastcall Detour_SMhPadIsAction(void* sPad, std::uint32_t actionIdx, std::int32_t padIdx) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) {
+        return g_orig_smhpad_is_action(sPad, actionIdx, padIdx);
+    }
+    return static_cast<std::uint8_t>(HasAllyPadAction(g_ally.virtual_pad.trig_vpad_bits, actionIdx));
+}
+
+std::uint8_t __fastcall Detour_SMhPadIsActionHeld(void* sPad, std::uint32_t actionIdx, std::int32_t padIdx) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) {
+        return g_orig_smhpad_is_action_held(sPad, actionIdx, padIdx);
+    }
+    return static_cast<std::uint8_t>(HasAllyPadAction(g_ally.virtual_pad.cur_vpad_bits, actionIdx));
+}
+
+void __fastcall Detour_CmdRStickSetKbAxes(void* rStick, std::uint8_t downFlag, std::uint8_t leftFlag,
+                                        std::uint8_t rightFlag, std::uint8_t upFlag) {
+    DetourActiveGuard guard;
+    if (!rStick) return;
+    if (IsInAllyExecContext()) {
+        RefAt<float>(rStick, 0x28U) = 0.0f;
+        RefAt<float>(rStick, 0x2CU) = 0.0f;
+        return;
+    }
+
+    const float neg = *reinterpret_cast<const float*>(g_base + kRvaFloatCmdRStickNeg);
+    const float pos = *reinterpret_cast<const float*>(g_base + kRvaFloatCmdRStickPos);
+    float x = (leftFlag != 0U) ? neg : 0.0f;
+    if (rightFlag != 0U) x = pos;
+    RefAt<float>(rStick, 0x28U) = x;
+    const float y = (upFlag != 0U) ? neg : ((downFlag != 0U) ? pos : 0.0f);
+    RefAt<float>(rStick, 0x2CU) = y;
+}
+
+void __fastcall Detour_SQuestIncStatAction(void* sQuest, std::uint32_t idx) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext() || !sQuest) return;
+    if (CRefAt<std::uint32_t>(sQuest, 0x38U) == 2U &&
+        CRefAt<std::uint32_t>(sQuest, 0x54U) == 2U && idx < 4U) {
+        ++RefAt<std::uint32_t>(sQuest, 0x17118U + static_cast<std::size_t>(idx) * 4U);
+        EngineFn<FnVoidPtr_t>(g_base, kRvaFnSQuestStatTail)(sQuest);
+    }
+}
+
+void __fastcall Detour_SMhTelemetryRecord(void* mgr, std::uint32_t idx) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext() || !mgr) return;
+    if (idx >= CRefAt<std::uint32_t>(mgr, 0x48U)) return;
+    auto* entry = CRefAt<std::uint8_t*>(mgr, 0x40U) + (static_cast<std::size_t>(idx) << 5U);
+    if ((CRefAt<std::uint8_t>(entry, 0x02U) & 1U) == 0U) return;
+
+    const std::uint16_t seq = ++RefAt<std::uint16_t>(mgr, 0x58U);
+    RefAt<std::uint32_t>(entry, 0x04U) = 0U;
+    RefAt<std::uint32_t>(entry, 0x08U) = CRefAt<std::uint32_t>(mgr, 0x54U);
+    const void* telemetryClock = ReadGlobalPtr(g_base, kRvaGlobalSMhTelemetryClock);
+    const std::uint32_t clk50 = telemetryClock ? CRefAt<std::uint32_t>(telemetryClock, 0x50U) : 0U;
+    const std::uint64_t cur10 = CRefAt<std::uint64_t>(entry, 0x10U) & 0xFFFF000000000000ULL;
+    RefAt<std::uint8_t>(entry, 0x18U) = 1U;
+    RefAt<std::uint64_t>(entry, 0x10U) = cur10 | (static_cast<std::uint64_t>(clk50) << 16U) | seq;
+}
+
 bool RemoveAllHooksInternal() {
     bool allRestored = true;
+    allRestored = RemoveHook(g_hk_smhtelemetry_record) && allRestored;
+    allRestored = RemoveHook(g_hk_squest_inc_stat_action) && allRestored;
+    allRestored = RemoveHook(g_hk_cmd_rstick_set_kb_axes) && allRestored;
+    allRestored = RemoveHook(g_hk_smhpad_is_action_held) && allRestored;
+    allRestored = RemoveHook(g_hk_smhpad_is_action) && allRestored;
+    allRestored = RemoveHook(g_hk_smhpad_is_raw_btn) && allRestored;
+    allRestored = RemoveHook(g_hk_smhpad_get_stick_y) && allRestored;
+    allRestored = RemoveHook(g_hk_smhpad_get_stick_x) && allRestored;
+    allRestored = RemoveHook(g_hk_smhpad_get_stick_mag) && allRestored;
     allRestored = RemoveHook(g_hk_umhcamera_move) && allRestored;
     allRestored = RemoveHook(g_hk_smhcam_add_shake) && allRestored;
     allRestored = RemoveHook(g_hk_smhcam_clear_all_shakes) && allRestored;
@@ -2567,6 +2729,57 @@ bool InstallAllHooks() {
         kPrologueUMhCameraMove, sizeof(kPrologueUMhCameraMove),
         reinterpret_cast<void*>(&Detour_UMhCameraMove),
         reinterpret_cast<void**>(&g_orig_umhcamera_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhpad_get_stick_mag, "sMhPad::getStickMag", g_base + kRvaHookSMhPadGetStickMag,
+        kPrologueSMhPadGetStickMag, sizeof(kPrologueSMhPadGetStickMag),
+        reinterpret_cast<void*>(&Detour_SMhPadGetStickMag),
+        reinterpret_cast<void**>(&g_orig_smhpad_get_stick_mag));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhpad_get_stick_x, "sMhPad::getStickX", g_base + kRvaHookSMhPadGetStickX,
+        kPrologueSMhPadGetStickX, sizeof(kPrologueSMhPadGetStickX),
+        reinterpret_cast<void*>(&Detour_SMhPadGetStickX),
+        reinterpret_cast<void**>(&g_orig_smhpad_get_stick_x));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhpad_get_stick_y, "sMhPad::getStickY", g_base + kRvaHookSMhPadGetStickY,
+        kPrologueSMhPadGetStickY, sizeof(kPrologueSMhPadGetStickY),
+        reinterpret_cast<void*>(&Detour_SMhPadGetStickY),
+        reinterpret_cast<void**>(&g_orig_smhpad_get_stick_y));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhpad_is_raw_btn, "sMhPad::isRawBtn", g_base + kRvaHookSMhPadIsRawBtn,
+        kPrologueSMhPadIsRawBtn, sizeof(kPrologueSMhPadIsRawBtn),
+        reinterpret_cast<void*>(&Detour_SMhPadIsRawBtn),
+        reinterpret_cast<void**>(&g_orig_smhpad_is_raw_btn));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhpad_is_action, "sMhPad::isAction", g_base + kRvaHookSMhPadIsAction,
+        kPrologueSMhPadIsAction, sizeof(kPrologueSMhPadIsAction),
+        reinterpret_cast<void*>(&Detour_SMhPadIsAction),
+        reinterpret_cast<void**>(&g_orig_smhpad_is_action));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhpad_is_action_held, "sMhPad::isActionHeld", g_base + kRvaHookSMhPadIsActionHeld,
+        kPrologueSMhPadIsActionHeld, sizeof(kPrologueSMhPadIsActionHeld),
+        reinterpret_cast<void*>(&Detour_SMhPadIsActionHeld),
+        reinterpret_cast<void**>(&g_orig_smhpad_is_action_held));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_cmd_rstick_set_kb_axes, "CmdRStick::setKbAxes", g_base + kRvaHookCmdRStickSetKbAxes,
+        kPrologueCmdRStickSetKbAxes, sizeof(kPrologueCmdRStickSetKbAxes),
+        reinterpret_cast<void*>(&Detour_CmdRStickSetKbAxes));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_squest_inc_stat_action, "sQuest::incStatAction", g_base + kRvaHookSQuestIncStatAction,
+        kPrologueSQuestIncStatAction, sizeof(kPrologueSQuestIncStatAction),
+        reinterpret_cast<void*>(&Detour_SQuestIncStatAction));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_smhtelemetry_record, "sMhTelemetry::record", g_base + kRvaHookSMhTelemetryRecord,
+        kPrologueSMhTelemetryRecord, sizeof(kPrologueSMhTelemetryRecord),
+        reinterpret_cast<void*>(&Detour_SMhTelemetryRecord));
 
     if (!ok) {
         SetOrigRequestItemFn(nullptr);

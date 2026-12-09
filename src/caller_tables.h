@@ -167,11 +167,11 @@ constexpr std::uint32_t kAllyExternalAllowIsMainRetRvas[] = {
 static_assert(IsStrictlySortedU32(kAllyExternalAllowIsMainRetRvas, std::size(kAllyExternalAllowIsMainRetRvas)),
               "kAllyExternalAllowIsMainRetRvas must be strictly sorted");
 
-// 127 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
+// 128 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
 // even inside AllyExecContext (PlMaster::postCmd double-cmdCtrl::update guard 0x118E3C0U,
 // host camera, unguarded lights/BGM/vignette/filters, sTime/sActBtn/sScene/unguarded global writes,
 // uPlayer::init/postCreateSetup, slinger HUD 0x1322230 callers, hub/tent/NPC UI, direct host pad/save reads,
-// Camp Wingdrake Yokuryu fade/cam/GUI/rumble, Wedge Beetle HUD, and Farcaster fade/GUI).
+// Camp Wingdrake Yokuryu fade/cam/GUI/rumble, Wedge Beetle HUD, Farcaster fade/GUI, and hitstop rumble).
 constexpr std::uint32_t kAllyDenyIsMainRetRvas[] = {
     0x0EED032U, 0x0EED387U, 0x0EEF629U, 0x0EEF8A9U, 0x0EF5B59U,
     0x118E3C0U, 0x1190D42U, 0x11A6D21U, 0x11B2B6CU, 0x11B2F61U,
@@ -197,27 +197,21 @@ constexpr std::uint32_t kAllyDenyIsMainRetRvas[] = {
     0x2037D86U, 0x203802EU, 0x20380BEU, 0x2038151U, 0x2038287U,
     0x203878AU, 0x2039FB5U, 0x203A779U, 0x203A874U, 0x203C7A6U,
     0x204177BU, 0x20417B6U, 0x20423CCU, 0x20425C7U, 0x2042680U,
-    0x2042887U, 0x2042E2BU, 0x2045EC3U, 0x204700FU, 0x204D4F0U,
-    0x210E923U, 0x21181C7U,
+    0x2042887U, 0x2042E2BU, 0x2045EC3U, 0x2045F2BU, 0x204700FU,
+    0x204D4F0U, 0x210E923U, 0x21181C7U,
 };
 static_assert(IsStrictlySortedU32(kAllyDenyIsMainRetRvas, std::size(kAllyDenyIsMainRetRvas)),
               "kAllyDenyIsMainRetRvas must be strictly sorted");
 
-// 8 exact return-address RVAs (`call 0x141B8DBB0 + 5`) where `sUserData::getSelectedSave`
-// returns Ally's sparse shadow control-profile save page (`+0x140000`) in non-mirror custom profile mode:
-//  - 0x118E023U (0x14118DFC0), 0x1742CB7U (0x141742C60), 0x1788F5AU (0x141788D70): action-start facing (+0x1403EB)
-//  - 0x1230BFCU, 0x12311ECU, 0x1231C83U (0x141230BB0 CmdCtrl::update): R-stick cam (+0x1403DD), Directional Type 1/2 (+0x1403F1), R1 shortcut (+0x1403DA)
-//  - 0x17C1328U (0x1417C1290 mount move): Directional Type 1/2 (+0x1403F1)
-//  - 0x203D2DBU (0x14203D000 aim/claw target): slingerAimAssist (+0x1403EE)
+// 30 exact return-address RVAs (`call 0x141B8DBB0 + 5`) where `sUserData::getSelectedSave`
+// returns Ally's sparse shadow control-profile save page (`+0x140000`) in non-mirror custom profile mode.
 constexpr std::uint32_t kAllyCtrlSaveRetRvas[] = {
-    0x118E023U,
-    0x1230BFCU,
-    0x12311ECU,
-    0x1231C83U,
-    0x1742CB7U,
-    0x1788F5AU,
-    0x17C1328U,
-    0x203D2DBU,
+    0x0B3CF80U, 0x0B978C9U, 0x10A9C87U, 0x10A9D74U, 0x118E023U,
+    0x1196A9AU, 0x11A18EAU, 0x11A2967U, 0x11A326CU, 0x11A40E5U,
+    0x11A4977U, 0x11A9600U, 0x11A9617U, 0x11A9939U, 0x11A9C85U,
+    0x11A9EA9U, 0x11A9EB7U, 0x1230BFCU, 0x12311ECU, 0x1231C83U,
+    0x1275DC0U, 0x129E8F9U, 0x12A2C41U, 0x12AA424U, 0x17423F7U,
+    0x1742CB7U, 0x1788F5AU, 0x17C1328U, 0x1871884U, 0x203D2DBU,
 };
 static_assert(IsStrictlySortedU32(kAllyCtrlSaveRetRvas, std::size(kAllyCtrlSaveRetRvas)),
               "kAllyCtrlSaveRetRvas must be strictly sorted");

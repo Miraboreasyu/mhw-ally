@@ -78,6 +78,17 @@ struct PendingDtorPair {
 
 constexpr std::size_t kMaxPendingDtors = 8U;
 
+struct AllyVirtualPadState {
+    std::uint64_t cur_vpad_bits = 0ULL;
+    std::uint64_t trig_vpad_bits = 0ULL;
+    float lx = 0.0f;
+    float ly = 0.0f;
+    float rx = 0.0f;
+    float ry = 0.0f;
+    bool mash_trigger = false;
+    std::uint8_t mash_phase = 0U;
+};
+
 struct AllyRuntime {
     std::atomic<int32_t>  state{kStateIdle};
     std::atomic<void*>    player{nullptr};
@@ -100,17 +111,11 @@ struct AllyRuntime {
     std::atomic<int32_t>  req_pulse_bit{-1};
     std::atomic<int32_t>  req_pulse_frames{0};
 
-    // Active pulse countdown & mash detection state (main thread only)
+    // Active pulse countdown and per-frame input state (main thread only)
     int32_t               active_pulse_bit = -1;
     int32_t               active_pulse_rem = 0;
     int32_t               prev_dmg_react_id = 0;
-    std::uint64_t         prev_mash_vpad_bits = 0ULL;
-    float                 prev_mash_lx = 0.0f;
-    float                 prev_mash_ly = 0.0f;
-    int32_t               mash_cooldown_frames = 0; // sustain timer (frames remaining while mash-gacha holds active)
-    float                 prev_mash_angle = 0.0f;
-    bool                  has_prev_mash_angle = false;
-    float                 mash_wiggle_accum = 0.0f;
+    AllyVirtualPadState   virtual_pad{};
     std::uint32_t         prev_host_slinger_id = 0xFFFFFFFFU;
     std::uint32_t         prev_host_slinger_cnt = 0U;
     bool                  ally_has_picked_slinger = false;

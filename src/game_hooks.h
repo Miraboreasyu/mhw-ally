@@ -1,7 +1,7 @@
 #pragma once
 
 // ============================================================================
-//  Global Engine Hook Registry & Installer (88 Sites)
+//  Global Engine Hook Registry & Installer (97 Sites)
 // ============================================================================
 
 namespace mhw_ally {

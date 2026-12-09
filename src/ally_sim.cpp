@@ -71,6 +71,31 @@ struct STimeSuppressGuard {
     STimeSuppressGuard& operator=(const STimeSuppressGuard&) = delete;
 };
 
+void ResetAllyMashGacha(void* ctrl) {
+    g_ally.virtual_pad = {};
+    RefAt<std::uint8_t>(ctrl, 0x4B10U) = 0U;
+    RefAt<std::uint8_t>(ctrl, 0x4B11U) = 0U;
+    RefAt<float>(ctrl, 0x4B18U) = 0.0f;
+    RefAt<std::uint8_t>(ctrl, 0x4B38U) = 0U;
+    RefAt<std::uint8_t>(ctrl, 0x4B39U) = 0U;
+    EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterInitMashGacha)(
+        reinterpret_cast<std::uint8_t*>(ctrl) + 0x4B30U);
+}
+
+void UpdateAllyVirtualPad(const AllyFrameInput& in) {
+    auto& pad = g_ally.virtual_pad;
+    pad.trig_vpad_bits = in.vpad_bits & ~pad.cur_vpad_bits;
+    pad.cur_vpad_bits = in.vpad_bits;
+    pad.lx = in.lx;
+    pad.ly = in.ly;
+    pad.rx = in.rx;
+    pad.ry = in.ry;
+    pad.mash_trigger = in.mash_trigger;
+    if (in.mash_trigger) {
+        pad.mash_phase ^= 1U;
+    }
+}
+
 void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
     if (!ctrl || !ally || !IsUnitLive(ally)) return;
 
@@ -103,10 +128,6 @@ void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
 
     RefAt<std::uint8_t>(ctrl, 0x4BA8U)  = 0U;
     RefAt<std::uint8_t>(ctrl, 0x4BA9U)  = 0U;
-    RefAt<std::uint8_t>(ctrl, 0x4B10U)  = 0U;
-    RefAt<std::uint8_t>(ctrl, 0x4B11U)  = 0U;
-    RefAt<std::uint8_t>(ctrl, 0x4B38U)  = 0U;
-    RefAt<std::uint8_t>(ctrl, 0x4B39U)  = 0U;
     RefAt<std::uint64_t>(ctrl, 0x4FC4U) = 0ULL;
     RefAt<std::uint8_t>(ctrl, 0x4FCCU)  = 0U;
     RefAt<float>(ctrl, 0x5018U)         = 0.0f;
@@ -116,13 +137,7 @@ void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
     RefAt<std::int32_t>(ctrl, 0x1388U)  = 0;
     RefAt<std::uint8_t>(ctrl, 0x138CU)  = 0U;
     RefAt<std::int32_t>(ctrl, 0x4C84U)  = 0;
-    g_ally.prev_mash_vpad_bits = 0ULL;
-    g_ally.prev_mash_lx = 0.0f;
-    g_ally.prev_mash_ly = 0.0f;
-    g_ally.mash_cooldown_frames = 0;
-    g_ally.prev_mash_angle = 0.0f;
-    g_ally.has_prev_mash_angle = false;
-    g_ally.mash_wiggle_accum = 0.0f;
+    ResetAllyMashGacha(ctrl);
     g_ally.pending_mirror_item_id = 0U;
     g_ally.pending_mirror_item_shortcut = 0U;
     g_ally.pending_mirror_item_frames = 0;
@@ -154,36 +169,6 @@ void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
     const std::uint64_t revN = g_ally.revive_count.fetch_add(1, std::memory_order_relaxed) + 1;
     Logf("[ALLY] Auto-revived ally after fainting (revives=%llu, hp=%.0f).",
          static_cast<unsigned long long>(revN), maxHp);
-}
-
-bool IsBowgunEvadeReloadKeepActionStart(std::int32_t wpType, const std::int32_t* action) {
-    if (!action || action[0] != 3) return false;
-    const std::int32_t id = action[1];
-    if (wpType == 13) { // Weapon_LightBowgun
-        switch (id) {
-            case 0: case 1: case 2: case 3: case 4: case 5: case 7: case 8:
-            case 0x0B: case 0x0C: case 0x0D: case 0x0E: case 0x0F: case 0x10:
-            case 0x41: case 0x42: case 0x43: case 0x45: case 0x47:
-            case 0x4E: case 0x4F: case 0x52: case 0x53: case 0x54: case 0x55:
-            case 0x65: case 0x66: case 0x67: case 0x6C: case 0x6D: case 0x77:
-                return true;
-            default:
-                return false;
-        }
-    }
-    if (wpType == 12) { // Weapon_HeavyBowgun
-        switch (id) {
-            case 0: case 1: case 2: case 3: case 4: case 5: case 7: case 8:
-            case 0x0B: case 0x0C: case 0x0D: case 0x0E: case 0x0F: case 0x10:
-            case 0x41: case 0x42: case 0x43: case 0x45: case 0x47:
-            case 0x4E: case 0x4F: case 0x51: case 0x52: case 0x53:
-            case 0x5E: case 0x5F: case 0x60: case 0x72: case 0x73:
-                return true;
-            default:
-                return false;
-        }
-    }
-    return true;
 }
 
 void LatchRequestedItem(void* ctrl, void* ally, void* cmdCtrl) {
@@ -1101,14 +1086,7 @@ void ResetAllyReplayTransientState(void* ctrl, void* ally, void* cmdCtrl) {
         std::memset(reinterpret_cast<std::uint8_t*>(cmdCtrl) + baseOff, 0, 20U);
     }
 
-    // Reset mash/gacha transient accumulators.
-    g_ally.prev_mash_vpad_bits  = 0ULL;
-    g_ally.prev_mash_lx         = 0.0f;
-    g_ally.prev_mash_ly         = 0.0f;
-    g_ally.mash_cooldown_frames = 0;
-    g_ally.prev_mash_angle      = 0.0f;
-    g_ally.has_prev_mash_angle  = false;
-    g_ally.mash_wiggle_accum    = 0.0f;
+    ResetAllyMashGacha(ctrl);
 
     // Reset active weapon charge timers so loop restarts don't inherit mid-charge state.
     if (void* wp = CRefAt<void*>(ally, kOffUPlayerCurWeapon); wp && IsUnitLive(wp)) {
@@ -1144,83 +1122,38 @@ void ResetAllyReplayTransientState(void* ctrl, void* ally, void* cmdCtrl) {
     }
 }
 
-void UpdateAllyMashGacha(void* ctrl, void* ally, const AllyFrameInput& in) {
-    const std::uint64_t risingButtons = (in.vpad_bits & ~g_ally.prev_mash_vpad_bits);
-    const float dotStick = in.lx * g_ally.prev_mash_lx + in.ly * g_ally.prev_mash_ly;
-    const float stickMag = std::sqrt(in.lx * in.lx + in.ly * in.ly);
+void InvokeObjUpdateVft5(void* obj) {
+    void** vft = CRefAt<void**>(obj, 0U);
+    reinterpret_cast<FnVoidPtr_t>(vft[5])(obj);
+}
 
-    bool stickWiggle = false;
-    if (stickMag > 0.35f) {
-        constexpr float kPi = 3.14159265358979323846f;
-        const float ang = std::atan2(in.ly, in.lx);
-        if (g_ally.has_prev_mash_angle) {
-            float dAng = std::fabs(ang - g_ally.prev_mash_angle);
-            if (dAng > kPi) {
-                dAng = 2.0f * kPi - dAng;
-            }
-            g_ally.mash_wiggle_accum += dAng;
-            if (g_ally.mash_wiggle_accum >= 1.2f) {
-                stickWiggle = true;
-                g_ally.mash_wiggle_accum = std::fmod(g_ally.mash_wiggle_accum, 1.2f);
-            }
-        }
-        g_ally.prev_mash_angle = ang;
-        g_ally.has_prev_mash_angle = true;
-    } else if (stickMag < 0.20f) {
-        g_ally.has_prev_mash_angle = false;
-    }
-
-    const bool mashPulse = in.mash_trigger || (risingButtons != 0ULL) || (dotStick < -0.25f) || stickWiggle;
-
-    g_ally.prev_mash_vpad_bits = in.vpad_bits;
-    g_ally.prev_mash_lx        = in.lx;
-    g_ally.prev_mash_ly        = in.ly;
-
-    const bool isStun1 = (EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsStunned1)(ally, 0U) != 0U);
-    const bool isStun2 = !isStun1 &&
-        (EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsStunned2)(ally, 0U) != 0U);
-    const bool isBoundOrMounted =
-        (EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsBoundOrMounted)(ally, 0U) != 0U);
-
-    if (isStun1 || isStun2 || isBoundOrMounted) {
-        if (mashPulse) {
-            g_ally.mash_cooldown_frames = 14;
-        } else if (g_ally.mash_cooldown_frames > 0) {
-            --g_ally.mash_cooldown_frames;
-        }
-    } else {
-        g_ally.mash_cooldown_frames = 0;
-        g_ally.mash_wiggle_accum = 0.0f;
-    }
-
-    const bool sustainedActive = (g_ally.mash_cooldown_frames > 0);
+void UpdateAllyMashGacha(void* ctrl, void* ally) {
+    AllyExecContextScope execScope(true);
+    auto* ctrlBytes = reinterpret_cast<std::uint8_t*>(ctrl);
 
     RefAt<std::uint8_t>(ctrl, 0x4B11U) = 0U;
-    RefAt<std::uint8_t>(ctrl, 0x4B10U) = 0U;
+    const bool isStun1 = EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsStunned1)(ally, 0U) != 0U;
+    const bool isStun2 = !isStun1 &&
+        EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsStunned2)(ally, 0U) != 0U;
     if (isStun1 || isStun2) {
         RefAt<std::uint8_t>(ctrl, 0x4B11U) = 1U;
-        if (sustainedActive) {
-            RefAt<std::uint8_t>(ctrl, 0x4B10U) = 1U;
-        }
-        if (mashPulse) {
-            void* pPlParam = ReadGlobalPtr(g_base, kRvaGlobalPlParam);
+        InvokeObjUpdateVft5(ctrlBytes + 0x4B08U);
+        if (CRefAt<std::uint8_t>(ctrl, 0x4B10U) != 0U) {
+            const void* plParam = ReadGlobalPtr(g_base, kRvaGlobalPlParam);
+            const float reduce = CRefAt<float>(plParam, isStun1 ? 0x2714U : 0x2760U);
             void* dmgCheck = CRefAt<void*>(ally, kOffUPlayerDmgCheck);
-            if (pPlParam && dmgCheck) {
-                const float reduce = CRefAt<float>(pPlParam, isStun1 ? 0x2714U : 0x2760U);
-                EngineFn<FnStaminaDecrease_t>(g_base, kRvaFnDmgCheckReduceStun)(dmgCheck, reduce);
-                g_ally.mash_pulses.fetch_add(1, std::memory_order_relaxed);
-            }
+            EngineFn<FnStaminaDecrease_t>(g_base, kRvaFnDmgCheckReduceStun)(dmgCheck, reduce);
+            g_ally.mash_pulses.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
     RefAt<std::uint8_t>(ctrl, 0x4B39U) = 0U;
-    RefAt<std::uint8_t>(ctrl, 0x4B38U) = 0U;
+    const bool isBoundOrMounted =
+        EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsBoundOrMounted)(ally, 0U) != 0U;
     if (isBoundOrMounted) {
         RefAt<std::uint8_t>(ctrl, 0x4B39U) = 1U;
-        if (sustainedActive) {
-            RefAt<std::uint8_t>(ctrl, 0x4B38U) = 1U;
-        }
-        if (mashPulse) {
+        InvokeObjUpdateVft5(ctrlBytes + 0x4B30U);
+        if (CRefAt<std::uint8_t>(ctrl, 0x4B38U) != 0U) {
             g_ally.mash_pulses.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -1355,55 +1288,6 @@ void IsolateCmdCtrlHostPeripherals(void* ally, void* cmdCtrl,
 
     // 5. Protect cmd 0x91 (mBit[4] & 0x20000) from host keyboard key 6 clear (correct float/u8 ABI!).
     EngineFn<FnCmdUpdateButtonCmd_t>(g_base, kRvaFnCmdUpdateButtonCmd)(cmdCtrl, 0x91U, 0x15U, 0.0f, 0U);
-}
-
-void UpdateAllyToggleSprintLocal(void* ctrl, void* ally, void* cmdCtrl,
-                                 const MhwAllyControlProfile* ctrlProf) {
-    // Pure local mirror of PlMaster::toggleSprint (0x1411A9920) honoring MhwAllyControlProfile::dashControl.
-    // dashControl == 1 (R1 only) gates L3 cmd 0x89 only; cmd 0x9A still latches ctrl+0x4BA8 = 1.
-    bool keepSprintAct = false;
-    const std::int32_t curSet = CRefAt<std::int32_t>(ally, kOffUPlayerActionSet);
-    const std::int32_t curId  = CRefAt<std::int32_t>(ally, kOffUPlayerActionId);
-    if (curSet == 1) {
-        if (CRefAt<char>(ally, kOffUPlayerIsHubMode) == 0) {
-            const bool flag15 = (((CRefAt<std::uint32_t>(ally, 0x8938U) >> 15) & 1U) != 0U) ||
-                                (((CRefAt<std::uint32_t>(ally, 0x8998U) >> 15) & 1U) != 0U);
-            if (curId == 4 || curId == 0x14) {
-                keepSprintAct = flag15;
-            } else if (curId == 8 || curId == 9 || curId == 0x65 ||
-                       curId == 0x95 || curId == 0x9B || curId == 0xBB) {
-                keepSprintAct = true;
-            } else if (curId == 0x26A) {
-                void* mc = EngineFn<FnUPlayerGetMotionInput_t>(g_base, kRvaFnUPlayerGetMotionCommon)(ally);
-                keepSprintAct = (mc != nullptr && CRefAt<std::int32_t>(mc, 0x108U) == 1);
-            }
-        } else {
-            const bool flag15 = (((CRefAt<std::uint32_t>(ally, 0x8938U) >> 15) & 1U) != 0U) ||
-                                (((CRefAt<std::uint32_t>(ally, 0x8998U) >> 15) & 1U) != 0U);
-            if (curId == 2) {
-                keepSprintAct = flag15;
-            } else if (curId == 6) {
-                keepSprintAct = true;
-            }
-        }
-    }
-
-    if (CRefAt<std::uint8_t>(ctrl, 0x4BA8U) != 0U) {
-        const auto actFlags = reinterpret_cast<std::uintptr_t>(
-            EngineFn<FnGetCurrentActionFlags_t>(g_base, kRvaFnGetCurrentActionFlags)(ally, 0U));
-        const float lStickMag = CRefAt<float>(cmdCtrl, 0x960U);
-        if ((!keepSprintAct && (actFlags & 0x800000ULL) == 0ULL) || lStickMag <= 0.4f) {
-            RefAt<std::uint8_t>(ctrl, 0x4BA8U) = 0U;
-        }
-    }
-    auto queryMark = EngineFn<FnCmdQuery_t>(g_base, kRvaFnCmdQueryMark);
-    const bool allowL3Toggle = (!ctrlProf || ctrlProf->dashControl != 1U);
-    if (queryMark(cmdCtrl, 0x9AU) != 0U || (allowL3Toggle && queryMark(cmdCtrl, 0x89U) != 0U)) {
-        RefAt<std::uint8_t>(ctrl, 0x4BA8U) = 1U;
-    }
-    if (CRefAt<std::uint8_t>(ctrl, 0x4BA8U) != 0U) {
-        EngineFn<FnCmdCtrlUpdate_t>(g_base, kRvaFnCmdSet87)(cmdCtrl);
-    }
 }
 
 void UpdateAllyToggleAimLocal(void* ctrl, void* ally, void* cmdCtrl,
@@ -3265,6 +3149,7 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
         }
     }
 
+    UpdateAllyVirtualPad(in);
     g_last_frame_input = in;
 
     MhwAllyControlProfile ctrlProf{};
@@ -3374,7 +3259,7 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
         RefAt<std::uint8_t>(sGuiTimers, kOffSMhGuiGhillieFlag) = savedGhillieGui;
     }
 
-    UpdateAllyMashGacha(ctrl, ally, in);
+    UpdateAllyMashGacha(ctrl, ally);
 
     if (void* wpParam = CRefAt<void*>(ally, kOffUPlayerWpParam)) {
         RefAt<std::uint32_t>(cmdCtrl, 0x9D0U) = CRefAt<std::uint32_t>(wpParam, 0x338U);
@@ -3444,8 +3329,8 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
     RefAt<std::uint32_t>(ctrl, 0x137CU) =
         (EngineFn<FnCmdQuery_t>(g_base, kRvaFnCmdQueryMark)(cmdCtrl, 7U) != 0U) ? 1U : 0U;
 
-    // In Mirror Mode copy host sprint/aim toggle latches directly BEFORE CmdSet87/83;
-    // in non-mirror mode run pure-local toggle logic (zero host keyboard/pad/GUI/save reads).
+    // Mirror mode copies host sprint and aim latches before applying CmdSet87/83.
+    // Other inputs use native sprint toggling and local aim toggling.
     if (!isDead && in.is_mirror && mainCtrl && !pulseActive) {
         const std::uint8_t hostSprint = CRefAt<std::uint8_t>(mainCtrl, 0x4BA8U);
         RefAt<std::uint8_t>(ctrl, 0x4BA8U) = hostSprint;
@@ -3458,7 +3343,10 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
             EngineFn<FnCmdCtrlUpdate_t>(g_base, kRvaFnCmdSet83)(cmdCtrl);
         }
     } else if (!isDead) {
-        UpdateAllyToggleSprintLocal(ctrl, ally, cmdCtrl, ctrlProfPtr);
+        {
+            AllyExecContextScope execScope(true);
+            EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterToggleSprint)(ctrl);
+        }
         UpdateAllyToggleAimLocal(ctrl, ally, cmdCtrl, ctrlProfPtr);
     }
     UpdateAllySlingerAimFlags(ctrl, ally);
@@ -3718,52 +3606,8 @@ void __fastcall Detour_AllyPlMasterOnActionStart(void* ctrl, const std::int32_t*
     }
 
     AllyPouchContextScope pouchScope;
-
-    // Port PlMaster::onActionStart (0x1411959A0) L15-27: Assassin's Hood (0x13) removal & target list
-    auto getActiveMantle = EngineFn<FnPlMasterGetActiveMantle_t>(g_base, kRvaFnPlMasterGetActiveMantle);
-    const bool stealthMask = ((CRefAt<std::uint32_t>(ally, 0x12624U) >> 13) & 1U) == 0U;
-    if (CRefAt<std::uint8_t>(ctrl, 0x5EE8U) != 0U && stealthMask) {
-        RefAt<std::uint8_t>(ctrl, 0x5EE8U) = 0U;
-        if (getActiveMantle(ctrl) == 0x13) {
-            EngineFn<FnVoidPtr_t>(g_base, kRvaFnAssassinListClear)(
-                reinterpret_cast<std::uint8_t*>(ctrl) + 0x58E0U);
-            EngineFn<FnPlMasterRemoveMantle_t>(g_base, kRvaFnPlMasterRemoveMantle)(ctrl, 0x13);
-        }
-    }
-    if (getActiveMantle(ctrl) == 0x13 && stealthMask) {
-        EngineFn<FnAssassinListPopulate_t>(g_base, kRvaFnAssassinListPopulate)(
-            reinterpret_cast<std::uint8_t*>(ctrl) + 0x58E0U, ally);
-    }
-
-    EngineFn<FnPlBaseOnActionStart_t>(g_base, kRvaFnPlBaseOnActionStart)(ctrl, action);
-
-    // Mirror PlMaster::onActionStart (0x1411959A0) L29-42: record action start history & pos/quat.
-    const std::uint32_t startIdx = CRefAt<std::uint32_t>(ctrl, 0x49E0U);
-    if (startIdx < 3U) {
-        RefAt<std::int32_t>(ctrl, 0x4A14U + static_cast<std::size_t>(startIdx) * 8U) = action[0];
-        RefAt<std::int32_t>(ctrl, 0x4A18U + static_cast<std::size_t>(startIdx) * 8U) = action[1];
-        RefAt<std::uint32_t>(ctrl, 0x49E0U) = startIdx + 1U;
-    }
-    RefAt<float>(ctrl, 0x49F0U) = CRefAt<float>(ally, kOffUPlayerPos + 0U);
-    RefAt<float>(ctrl, 0x49F4U) = CRefAt<float>(ally, kOffUPlayerPos + 4U);
-    RefAt<float>(ctrl, 0x49F8U) = CRefAt<float>(ally, kOffUPlayerPos + 8U);
-    RefAt<std::uint32_t>(ctrl, 0x49FCU) = 0U;
-    std::memcpy(reinterpret_cast<std::uint8_t*>(ctrl) + 0x4A00U,
-                reinterpret_cast<const std::uint8_t*>(ally) + kOffUPlayerQuat, 16U);
-
-    // Mirror PlMaster::onActionStart (0x1411959A0) L48..131: category reset & Bowgun Evade Reload counter
-    const std::int32_t cat2 = EngineFn<FnGetCurrentActionSet_t>(g_base, kRvaFnUPlayerGetActionCat2)(ally, 0U);
-    if (static_cast<std::uint32_t>(cat2 - 2) < 2U) {
-        RefAt<std::uint32_t>(ctrl, 0x4C7CU) = 0U;
-        RefAt<std::uint8_t>(ctrl, 0x4C80U) = 0U;
-    }
-    if (CRefAt<std::int32_t>(ctrl, 0x4C84U) != 0) {
-        const std::int32_t wpType = EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType)(ally);
-        if (!IsBowgunEvadeReloadKeepActionStart(wpType, action)) {
-            RefAt<std::int32_t>(ctrl, 0x4C84U) = 0;
-        }
-    }
-    RefAt<std::uint8_t>(ctrl, 0x501DU) = 0U;
+    AllyExecContextScope execScope(true);
+    EngineFn<FnPlBaseOnActionStart_t>(g_base, kRvaFnPlMasterVftOnActionStart)(ctrl, action);
 }
 
 void __fastcall Detour_AllyPlMasterOnActionEnd(void* ctrl, const std::int32_t* action) {
@@ -3774,35 +3618,8 @@ void __fastcall Detour_AllyPlMasterOnActionEnd(void* ctrl, const std::int32_t* a
     }
 
     AllyPouchContextScope pouchScope;
-    EngineFn<FnPlBaseOnActionEnd_t>(g_base, kRvaFnPlBaseOnActionEnd)(ctrl);
-
-    // Mirror PlMaster::onActionEnd (0x141195F40) L9-12: record action end history.
-    if (action) {
-        const std::uint32_t endIdx = CRefAt<std::uint32_t>(ctrl, 0x4A30U);
-        if (endIdx < 2U) {
-            RefAt<std::int32_t>(ctrl, 0x4A34U + static_cast<std::size_t>(endIdx) * 8U) = action[0];
-            RefAt<std::int32_t>(ctrl, 0x4A38U + static_cast<std::size_t>(endIdx) * 8U) = action[1];
-            RefAt<std::uint32_t>(ctrl, 0x4A30U) = endIdx + 1U;
-        }
-    }
-
-    // Mirror PlMaster::onActionEnd (0x141195F40) Bowgun Evade Reload counter reset
-    if (CRefAt<std::int32_t>(ctrl, 0x4C84U) != 0) {
-        const std::int32_t wpType = EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType)(ally);
-        if (wpType == 12 || wpType == 13) {
-            bool keep = false;
-            if (action) {
-                if (action[0] == 1 && action[1] == 0) {
-                    keep = true;
-                } else if (action[0] == 3 && static_cast<std::uint32_t>(action[1] - 0x0E) < 2U) {
-                    keep = true;
-                }
-            }
-    if (!keep) {
-                RefAt<std::int32_t>(ctrl, 0x4C84U) = 0;
-            }
-        }
-    }
+    AllyExecContextScope execScope(true);
+    EngineFn<FnPlBaseOnActionStart_t>(g_base, kRvaFnPlMasterVftOnActionEnd)(ctrl, action);
 }
 
 bool HasLiveAllyCamera() {

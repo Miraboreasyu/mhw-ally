@@ -129,13 +129,7 @@ void ResetAllyLocalState() {
     g_ally.active_pulse_rem = 0;
     g_ally.dead_elapsed_sec = 0.0f;
     g_ally.prev_dmg_react_id = 0;
-    g_ally.prev_mash_vpad_bits = 0ULL;
-    g_ally.prev_mash_lx = 0.0f;
-    g_ally.prev_mash_ly = 0.0f;
-    g_ally.mash_cooldown_frames = 0;
-    g_ally.prev_mash_angle = 0.0f;
-    g_ally.has_prev_mash_angle = false;
-    g_ally.mash_wiggle_accum = 0.0f;
+    g_ally.virtual_pad = {};
     g_ally.prev_host_slinger_id = 0xFFFFFFFFU;
     g_ally.prev_host_slinger_cnt = 0U;
     g_ally.ally_has_picked_slinger = false;
