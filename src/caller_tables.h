@@ -167,7 +167,7 @@ constexpr std::uint32_t kAllyExternalAllowIsMainRetRvas[] = {
 static_assert(IsStrictlySortedU32(kAllyExternalAllowIsMainRetRvas, std::size(kAllyExternalAllowIsMainRetRvas)),
               "kAllyExternalAllowIsMainRetRvas must be strictly sorted");
 
-// 128 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
+// 127 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
 // even inside AllyExecContext (PlMaster::postCmd double-cmdCtrl::update guard 0x118E3C0U,
 // host camera, unguarded lights/BGM/vignette/filters, sTime/sActBtn/sScene/unguarded global writes,
 // uPlayer::init/postCreateSetup, slinger HUD 0x1322230 callers, hub/tent/NPC UI, direct host pad/save reads,
@@ -197,8 +197,8 @@ constexpr std::uint32_t kAllyDenyIsMainRetRvas[] = {
     0x2037D86U, 0x203802EU, 0x20380BEU, 0x2038151U, 0x2038287U,
     0x203878AU, 0x2039FB5U, 0x203A779U, 0x203A874U, 0x203C7A6U,
     0x204177BU, 0x20417B6U, 0x20423CCU, 0x20425C7U, 0x2042680U,
-    0x2042887U, 0x2042E2BU, 0x2045EC3U, 0x2045F2BU, 0x204700FU,
-    0x204D4F0U, 0x210E923U, 0x21181C7U,
+    0x2042E2BU, 0x2045EC3U, 0x2045F2BU, 0x204700FU, 0x204D4F0U,
+    0x210E923U, 0x21181C7U,
 };
 static_assert(IsStrictlySortedU32(kAllyDenyIsMainRetRvas, std::size(kAllyDenyIsMainRetRvas)),
               "kAllyDenyIsMainRetRvas must be strictly sorted");

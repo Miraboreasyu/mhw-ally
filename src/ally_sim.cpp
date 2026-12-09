@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace mhw_ally {
 namespace {
@@ -1290,13 +1291,45 @@ void IsolateCmdCtrlHostPeripherals(void* ally, void* cmdCtrl,
     EngineFn<FnCmdUpdateButtonCmd_t>(g_base, kRvaFnCmdUpdateButtonCmd)(cmdCtrl, 0x91U, 0x15U, 0.0f, 0U);
 }
 
-void UpdateAllyToggleAimLocal(void* ctrl, void* ally, void* cmdCtrl,
-                              const MhwAllyControlProfile* ctrlProf) {
-    // Pure local mirror of PlMaster::toggleAim (0x1411A9580) honoring MhwAllyControlProfile
-    // meleeAimToggle / rangedAimToggle (0 = Hold only, 1 = Toggle).
-    const std::int32_t wpType = EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType)(ally);
+class AllyAimMenuBlockScope {
+public:
+    AllyAimMenuBlockScope()
+        : pad_(ReadGlobalPtr(g_base, kRvaGlobalSMhPad)),
+          gui_(ReadGlobalPtr(g_base, kRvaGlobalSMhGui)) {
+        if (pad_) {
+            padMenuBlockA_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockA), 0U);
+            padMenuBlockB_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockB), 0U);
+        }
+        if (gui_) {
+            guiMenuBlock_ = std::exchange(RefAt<std::uint8_t>(gui_, kOffSMhGuiMenuBlock), std::uint8_t{0});
+        }
+    }
+
+    ~AllyAimMenuBlockScope() {
+        if (gui_) {
+            RefAt<std::uint8_t>(gui_, kOffSMhGuiMenuBlock) = guiMenuBlock_;
+        }
+        if (pad_) {
+            RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockB) = padMenuBlockB_;
+            RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockA) = padMenuBlockA_;
+        }
+    }
+
+    AllyAimMenuBlockScope(const AllyAimMenuBlockScope&) = delete;
+    AllyAimMenuBlockScope& operator=(const AllyAimMenuBlockScope&) = delete;
+
+private:
+    void* const pad_;
+    void* const gui_;
+    std::uint32_t padMenuBlockA_ = 0U;
+    std::uint32_t padMenuBlockB_ = 0U;
+    std::uint8_t guiMenuBlock_ = 0U;
+};
+
+void InvokeAllyNativeToggleAim(void* ctrl, void* ally, const MhwAllyControlProfile* ctrlProf) {
     if (ctrlProf) {
-        const bool isRanged = (wpType >= 11 && wpType <= 13);
+        const std::int32_t wpType = EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType)(ally);
+        const bool isRanged = wpType >= 11 && wpType <= 13;
         const bool toggleAllowed = isRanged ? (ctrlProf->rangedAimToggle != 0U)
                                             : (ctrlProf->meleeAimToggle != 0U);
         if (!toggleAllowed) {
@@ -1305,161 +1338,22 @@ void UpdateAllyToggleAimLocal(void* ctrl, void* ally, void* cmdCtrl,
         }
     }
 
-    bool forceCancel =
-        (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U) ||
-        (((CRefAt<std::uint32_t>(ally, 0x8940U) >> 1) & 1U) != 0U) ||
-        (((CRefAt<std::uint32_t>(ally, 0x8964U) >> 25) & 1U) != 0U);
-
-    if (!forceCancel && CRefAt<std::uint8_t>(ally, kOffUPlayerWpDrawn) != 0U &&
-        CRefAt<std::uint8_t>(ctrl, 0x4BA9U) == 1U) {
-        const std::int32_t aid    = EngineFn<FnGetCurrentActionSet_t>(g_base, kRvaFnGetCurrentActionId)(ally, 0U);
-        switch (wpType) {
-            case 1: // SwordAndShield
-                switch (aid) {
-                    case 0x41: case 0x42: case 0x43: case 0x44:
-                    case 0x69: case 0x6B: case 0x7B: case 0x7C:
-                        forceCancel = true;
-                        break;
-                    default: break;
-                }
-                break;
-            case 2: // DualBlades
-                if (static_cast<std::uint32_t>(aid - 0x8D) <= 4U) forceCancel = true;
-                break;
-            case 5: // HuntingHorn
-                if (aid == 0x4A) forceCancel = true;
-                break;
-            case 6: // Lance
-                if (aid == 0x54 || aid == 0x9B || static_cast<std::uint32_t>(aid - 0xA2) <= 2U) forceCancel = true;
-                break;
-            case 7: // Gunlance
-                if (aid == 0xA7) forceCancel = true;
-                break;
-            case 8: // SwitchAxe
-                if ((aid >= 0x83 && aid <= 0x84) || static_cast<std::uint32_t>(aid - 0x8A) <= 4U) forceCancel = true;
-                break;
-            case 9: // ChargeBlade
-                if (aid == 0x94) forceCancel = true;
-                break;
-            case 10: // InsectGlaive
-                if (aid == 0x81 || aid == 0x85) forceCancel = true;
-                break;
-            default:
-                break;
-        }
-    }
-
-    if (forceCancel) {
-        RefAt<std::uint8_t>(ctrl, 0x4BA9U) = 0U;
-    } else if (EngineFn<FnCmdQuery_t>(g_base, kRvaFnCmdQueryMark)(cmdCtrl, 0x98U) != 0U) {
-        RefAt<std::uint8_t>(ctrl, 0x4BA9U) = (CRefAt<std::uint8_t>(ctrl, 0x4BA9U) == 0U) ? 1U : 0U;
-    }
-    if (CRefAt<std::uint8_t>(ctrl, 0x4BA9U) != 0U) {
-        EngineFn<FnCmdCtrlUpdate_t>(g_base, kRvaFnCmdSet83)(cmdCtrl);
-    }
+    AllyExecContextScope execScope(true);
+    // Keep the Ally's aim latch independent of host menus.
+    AllyAimMenuBlockScope menuBlockScope;
+    EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterToggleAim)(ctrl);
 }
 
-bool ShouldSetAllyFlag11B(void* ally) {
-    // Camera-free mirror of 0x141198470 + 0x141194C10: flag 0x11B is true when NO eligible
-    // large monster lies within the forward cone/range (running away -> Superman Dive eligible).
-    void* sEnemy   = ReadGlobalPtr(g_base, kRvaGlobalSEnemy);
-    void* pPlParam = ReadGlobalPtr(g_base, kRvaGlobalPlParam);
-    if (!sEnemy || !pPlParam) return true;
+void InvokeAllySlingerAimFlags(void* ctrl) {
+    if (!HasLiveAllyCamera()) return;
 
-    const float eyeX = CRefAt<float>(ally, kOffUPlayerPos + 0U);
-    const float eyeY = CRefAt<float>(ally, kOffUPlayerPos + 4U) + 140.0f;
-    const float eyeZ = CRefAt<float>(ally, kOffUPlayerPos + 8U);
-
-    float mdlX = CRefAt<float>(ally, 0x240U);
-    float mdlY = CRefAt<float>(ally, 0x244U);
-    float mdlZ = CRefAt<float>(ally, 0x248U);
-    if (mdlX == 0.0f && mdlY == 0.0f && mdlZ == 0.0f) {
-        mdlX = eyeX;
-        mdlY = eyeY - 140.0f;
-        mdlZ = eyeZ;
+    AllyExecContextScope execScope(true);
+    void* const gui = ReadGlobalPtr(g_base, kRvaGlobalSMhGui);
+    const std::uint8_t reticleFlag = gui ? CRefAt<std::uint8_t>(gui, kOffSMhGuiSlingerReticleFlag) : std::uint8_t{0};
+    EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterUpdateSlingerAimFlags)(ctrl);
+    if (gui) {
+        RefAt<std::uint8_t>(gui, kOffSMhGuiSlingerReticleFlag) = reticleFlag;
     }
-
-    float aimX = CRefAt<float>(ally, kOffUPlayerAimVec3D + 0U);
-    float aimY = CRefAt<float>(ally, kOffUPlayerAimVec3D + 4U);
-    float aimZ = CRefAt<float>(ally, kOffUPlayerAimVec3D + 8U);
-    const float aimLen2 = aimX * aimX + aimY * aimY + aimZ * aimZ;
-    if (aimLen2 > 1e-6f) {
-        const float inv = 1.0f / std::sqrt(aimLen2);
-        aimX *= inv;
-        aimY *= inv;
-        aimZ *= inv;
-    } else {
-        aimX = CRefAt<float>(ally, kOffUPlayerForward + 0U);
-        aimY = CRefAt<float>(ally, kOffUPlayerForward + 4U);
-        aimZ = CRefAt<float>(ally, kOffUPlayerForward + 8U);
-        const float fLen2 = aimX * aimX + aimY * aimY + aimZ * aimZ;
-        if (fLen2 > 1e-6f) {
-            const float inv = 1.0f / std::sqrt(fLen2);
-            aimX *= inv;
-            aimY *= inv;
-            aimZ *= inv;
-        }
-    }
-
-    auto hasInitParent  = EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUAiEmHasInitParent);
-    auto getParent      = EngineFn<FnUAiEmGetParent_t>(g_base, kRvaFnUAiEmGetParent);
-    auto getParentId    = EngineFn<FnUAiEmGetParentId_t>(g_base, kRvaFnUAiEmGetParentId);
-    auto isLargeMonster = EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUAiEmIsLargeMonster);
-    auto isEmDead       = EngineFn<FnUEnemyIsDead_t>(g_base, kRvaFnUEnemyIsDead);
-    auto getMonsterId   = EngineFn<FnMonsterGetId_t>(g_base, kRvaFnMonsterGetId);
-    auto is11BMonster   = EngineFn<FnIsFlag11BMonster_t>(g_base, kRvaFnIsFlag11BMonster);
-
-    auto** aiList = reinterpret_cast<void**>(reinterpret_cast<std::uint8_t*>(sEnemy) + kOffSEnemyAiList);
-    constexpr float kDegToRad = 0.0174532924f;
-    constexpr float kFltEps   = 1.1920929e-7f;
-
-    for (std::size_t i = 0; i < kMaxSEnemyAiSlots; ++i) {
-        void* ai = aiList[i];
-        if (!ai || !IsUnitLive(ai) || hasInitParent(ai) == 0U) continue;
-        void* em = getParent(ai);
-        if (!em || !IsUnitLive(em) || CRefAt<std::uint8_t>(ai, 0x878U) == 0U) continue;
-        const std::uint32_t pid = getParentId(ai);
-        if (pid != 0x62U && isLargeMonster(ai) == 0U) continue;
-        if (isEmDead(em) != 0U) continue;
-
-        const std::int32_t mId = getMonsterId(em);
-        if (mId < 0 || is11BMonster(static_cast<std::uint32_t>(mId)) == 0U) continue;
-
-        const bool is62 = (mId == 0x62);
-        const float maxDist   = CRefAt<float>(pPlParam, is62 ? 0x6690U : 0x6684U);
-        const float maxAngRad = CRefAt<float>(pPlParam, is62 ? 0x668CU : 0x6680U) * kDegToRad;
-
-        float tx = CRefAt<float>(em, 0x240U);
-        float ty = CRefAt<float>(em, 0x244U);
-        float tz = CRefAt<float>(em, 0x248U);
-        const auto* jMap   = CRefAt<const std::uint8_t*>(em, 0x4B0U);
-        const auto* joints = CRefAt<const std::uint8_t*>(em, 0x4A8U);
-        if (jMap && jMap[0] != 0xFFU && joints) {
-            const auto* j = joints + static_cast<std::size_t>(jMap[0]) * 0xC0U;
-            tx = CRefAt<float>(j, 0x50U);
-            ty = CRefAt<float>(j, 0x54U);
-            tz = CRefAt<float>(j, 0x58U);
-        }
-
-        const float vx = tx - eyeX;
-        const float vy = ty - eyeY;
-        const float vz = tz - eyeZ;
-        const float distEye2 = vx * vx + vy * vy + vz * vz;
-        if (distEye2 <= kFltEps) {
-            return false;
-        }
-        const float inv = 1.0f / std::sqrt(distEye2);
-        const float dot = std::clamp(aimX * (vx * inv) + aimY * (vy * inv) + aimZ * (vz * inv), -1.0f, 1.0f);
-        if (std::acos(dot) < maxAngRad) {
-            const float dx = tx - mdlX;
-            const float dy = is62 ? 0.0f : (ty - mdlY);
-            const float dz = tz - mdlZ;
-            if (std::sqrt(dx * dx + dy * dy + dz * dz) < maxDist) {
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 void FanOutWideRangeFromAlly(void* ally) {
@@ -1534,7 +1428,8 @@ void FanOutWideRangeFromAlly(void* ally) {
 
 void PostMoveAllyFlagsAndOob(void* ctrl, void* ally) {
     auto setFlag = EngineFn<FnUHumanSetSpecialFlag_t>(g_base, kRvaFnUHumanSetSpecialFlag);
-    if (ShouldSetAllyFlag11B(ally)) {
+    if (HasLiveAllyCamera() &&
+        EngineFn<FnUPlayerU8_t>(g_base, kRvaFnPlMasterCheckFlag11B)(ctrl) != 0U) {
         setFlag(ally, 0x11BU);
     }
 
@@ -2612,146 +2507,6 @@ void TickAllyLocalSimHelpers(void* ally) {
     }
 }
 
-void UpdateAllySlingerAimFlags(void* ctrl, void* ally) {
-    void* cmdCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCmdCtrl;
-    if (EngineFn<FnCmdQuery_t>(g_base, kRvaFnCmdQueryMark)(cmdCtrl, 0x83U) == 0U) {
-        return;
-    }
-    if (CRefAt<char>(ally, kOffUPlayerIsHubMode) != 0) return;
-    if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(ally) != 0U) return;
-    if (EngineFn<FnGetCurrentActionSet_t>(g_base, kRvaFnUPlayerGetActionCat)(ally, 0U) == 0x26) return;
-    if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsAimBlocked)(ally) != 0U) return;
-    if (((CRefAt<std::uint32_t>(ally, 0x8944U) >> 14) & 1U) != 0U) return;
-    if (((CRefAt<std::uint32_t>(ally, 0x8950U) >> 12) & 1U) != 0U) {
-        RefAt<std::uint8_t>(ctrl, 0x4BA9U) = 0U;
-        return;
-    }
-
-    void* mc = EngineFn<FnUPlayerGetMotionInput_t>(g_base, kRvaFnUPlayerGetMotionCommon)(ally);
-    void* rider = CRefAt<void*>(ally, 0xE350U);
-    if (!IsUnitLive(rider)) rider = nullptr;
-
-    const std::uint8_t wpDrawn = CRefAt<std::uint8_t>(ally, kOffUPlayerWpDrawn);
-    const std::int32_t wpType  = EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType)(ally);
-    auto getSet = EngineFn<FnGetCurrentActionSet_t>(g_base, kRvaFnGetCurrentActionSet);
-    auto getId  = EngineFn<FnGetCurrentActionSet_t>(g_base, kRvaFnGetCurrentActionId);
-
-    bool allowAim = true;
-    if (wpDrawn == 0U) {
-        if (wpType == 3 && getSet(ally, 0U) == 3) { // Weapon_LongSword
-            const std::uint32_t aid = static_cast<std::uint32_t>(getId(ally, 0U));
-            if (aid - 0x62U < 2U) {
-                allowAim = false;
-            }
-        }
-    } else if (wpType != 1) { // not SwordAndShield
-        bool needBurstGate = false;
-        if (wpType == 9) { // ChargeBlade
-            if (getSet(ally, 0U) == 3) {
-                switch (getId(ally, 0U)) {
-                    case 0x46: case 0x47: case 0x4C: case 0x4D: case 0x4E:
-                    case 0x4F: case 0x6A: case 0x6D: case 0x94:
-                        allowAim = false;
-                        break;
-                    default:
-                        break;
-                }
-            }
-            needBurstGate = true;
-        } else if (wpType == 10) { // InsectGlaive
-            allowAim = (CRefAt<std::int32_t>(ally, 0x1128U) != 1);
-        } else if (static_cast<std::uint32_t>(wpType - 11) > 2U) { // not Bow/HBG/LBG (11..13)
-            needBurstGate = true;
-        }
-
-        if (needBurstGate) {
-            const std::uint32_t f894c = CRefAt<std::uint32_t>(ally, 0x894CU);
-            const std::uint32_t f8958 = CRefAt<std::uint32_t>(ally, 0x8958U);
-            const std::uint32_t mcF1  = mc ? CRefAt<std::uint32_t>(mc, 0x0CU) : 0U;
-            const bool burstWindow =
-                (((f894c >> 3) & 1U) != 0U) ||
-                (((f894c >> 4) & 1U) != 0U) ||
-                (((mcF1  >> 30) & 1U) != 0U) ||
-                (((f8958 >> 20) & 1U) != 0U) ||
-                (((f8958 >> 21) & 1U) != 0U);
-            if (!burstWindow || ((f894c >> 7) & 1U) != 0U) {
-                allowAim = false;
-            }
-        }
-    }
-
-    if (getSet(ally, 0U) == 3 && wpType == 7 && getId(ally, 0U) == 0xA7) { // Gunlance
-        allowAim = false;
-    }
-
-    bool finalAllow = allowAim;
-    if (getSet(ally, 0U) == 1) {
-        const std::uint32_t aid = static_cast<std::uint32_t>(getId(ally, 0U));
-        if (aid - 0x238U < 0x0DU) {
-            finalAllow = false;
-        }
-    }
-    if (rider && CRefAt<std::int32_t>(rider, 0x0CU) == 8 &&
-        (CRefAt<std::uint8_t>(rider, 0x14U) & 0x12U) == 0x12U) {
-        finalAllow = false;
-    }
-
-    const std::uint32_t hubSub = CRefAt<std::uint32_t>(ctrl, 0x3388U);
-    if (hubSub == 0x13U || hubSub == 0x48U || !finalAllow) {
-        if (allowAim) {
-            RefAt<std::uint8_t>(ctrl, 0x4BA9U) = 0U;
-        }
-        return;
-    }
-
-    auto setFlag = EngineFn<FnUHumanSetSpecialFlag_t>(g_base, kRvaFnUHumanSetSpecialFlag);
-    setFlag(ally, 0x23U);
-    // Note: rider==8/(flags&0x12)==0x12 is already guaranteed false by the early return above.
-    if (EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsAimSpecial24)(ally, 0U) != 0U) {
-        setFlag(ally, 0x24U);
-    }
-    if (CRefAt<std::int32_t>(ally, 0x128F0U) == 2) {
-        setFlag(ally, 0x25U);
-    }
-    if (wpDrawn != 0U && (((CRefAt<std::uint32_t>(ally, 0x8958U) >> 20) & 1U) == 0U)) {
-        bool skip24 = false;
-        switch (wpType) {
-            case 1: { // SwordAndShield
-                switch (getId(ally, 0U)) {
-                    case 0: case 1: case 2: case 3: case 4: case 6:
-                    case 0x29: case 0x5E: case 0x5F: case 0x71: case 0x73:
-                        skip24 = true;
-                        break;
-                    default:
-                        break;
-                }
-                break;
-            }
-            case 2: { // DualBlades
-                void* dlcMgr = ReadGlobalPtr(g_base, kRvaGlobalSDlcMgr);
-                if (dlcMgr && EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnDlcHasFlag)(dlcMgr, 1U) != 0U) {
-                    skip24 = true;
-                }
-                break;
-            }
-            case 6: // Lance
-                if (getId(ally, 0U) == 0x9C) skip24 = true;
-                break;
-            case 10: // InsectGlaive
-                if (CRefAt<std::int32_t>(ally, 0x1128U) == 0) skip24 = true;
-                break;
-            case 11: case 12: case 13: // Bow / HBG / LBG
-                skip24 = true;
-                break;
-            default:
-                break;
-        }
-        if (!skip24) {
-            setFlag(ally, 0x24U);
-        }
-    }
-}
-
 void ResetAllyPlMasterSafe(void* ctrl) {
     if (!ctrl) return;
     RefAt<std::uint32_t>(ctrl, 0x1370U) = 0U;
@@ -2910,43 +2665,6 @@ void FanOutWideRangeFromHostToAlly(void* hostCtrl, void* hostPl) {
     EngineFn<FnUPlayerUseHealingItem_t>(g_base, kRvaFnUPlayerUseHealingItem)(
         ally, itemId, hostIdx >= 0 ? hostIdx : 0, mult, nullptr);
     g_ally.wide_range_heals.fetch_add(1, std::memory_order_relaxed);
-}
-
-void HandleAllyConsumeItem(void* ally, std::int32_t count) {
-    // Replicate uPlayer::consumeItem (0x141F7BEE0) for ally inside AllyPouchContextScope,
-    // raising Wide-Range trigger 0x4000 while skipping sQuest::incItemUsed (0x141B4D920).
-    if (!ally || !IsUnitLive(ally)) return;
-
-    std::int32_t casterIdx = 0;
-    if ((CRefAt<std::uint8_t>(ally, kOffUnitTagBit) & 1U) != 0U) {
-        casterIdx = EngineFn<FnUPlayerGetIndexInSession_t>(
-            g_base, kRvaFnUPlayerGetIndexInSession)(ally, 0x80U);
-        if (casterIdx < 0) return;
-    }
-
-    std::uint32_t effItemId = CRefAt<std::uint32_t>(ally, 0x7C4CU);
-    if (effItemId == 0U) {
-        effItemId = CRefAt<std::uint32_t>(ally, 0x7C48U);
-    }
-
-    AllyPouchContextScope pouchScope;
-    std::uint8_t wideEligible = 0U;
-    const std::uint8_t used = EngineFn<FnUPlayerUseHealingItem_t>(g_base, kRvaFnUPlayerUseHealingItem)(
-        ally, effItemId, casterIdx, 1.0f, &wideEligible);
-    RefAt<std::uint32_t>(ally, 0x7C4CU) = 0U;
-
-    if (used != 0U && count > 0) {
-        const std::uint32_t baseItemId = CRefAt<std::uint32_t>(ally, 0x7C48U);
-        if (baseItemId != 0U) {
-            EngineFn<FnUPlayerConsumePouchItem_t>(g_base, kRvaFnUPlayerConsumePouchItem)(
-                ally, baseItemId, count);
-        }
-    }
-    if (wideEligible != 0U &&
-        EngineFn<FnUPlayerHasSkill_t>(g_base, kRvaFnUPlayerHasSkill)(ally, kSkillIdWideRange) != 0U) {
-        RefAt<std::uint32_t>(ally, 0x8948U) |= 0x4000U;
-        RefAt<std::uint32_t>(ally, 0x8978U) |= 0x4000U;
-    }
 }
 
 void DestroyPlMasterWithSTimeGuard(void* ctrl) {
@@ -3330,7 +3048,7 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
         (EngineFn<FnCmdQuery_t>(g_base, kRvaFnCmdQueryMark)(cmdCtrl, 7U) != 0U) ? 1U : 0U;
 
     // Mirror mode copies host sprint and aim latches before applying CmdSet87/83.
-    // Other inputs use native sprint toggling and local aim toggling.
+    // Other inputs use native sprint and aim toggling.
     if (!isDead && in.is_mirror && mainCtrl && !pulseActive) {
         const std::uint8_t hostSprint = CRefAt<std::uint8_t>(mainCtrl, 0x4BA8U);
         RefAt<std::uint8_t>(ctrl, 0x4BA8U) = hostSprint;
@@ -3347,9 +3065,9 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
             AllyExecContextScope execScope(true);
             EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterToggleSprint)(ctrl);
         }
-        UpdateAllyToggleAimLocal(ctrl, ally, cmdCtrl, ctrlProfPtr);
+        InvokeAllyNativeToggleAim(ctrl, ally, ctrlProfPtr);
     }
-    UpdateAllySlingerAimFlags(ctrl, ally);
+    InvokeAllySlingerAimFlags(ctrl);
     if (!hasLiveCam && !(in.use_host_aim && mainPl)) {
         SynthesizeAllyAimFromInput(ally, in, ctrlProfPtr);
     } else if (hasLiveCam && in.has_explicit_aim && !in.has_virtual_cam && !in.use_host_aim) {

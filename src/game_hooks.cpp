@@ -317,6 +317,22 @@ constexpr std::uint8_t kPrologueSMhTelemetryRecord[14] = {
     0x4C, 0x8B, 0xC1, 0x3B, 0x51, 0x48, 0x73, 0x53, 0x8B, 0xD2, 0x48, 0xC1, 0xE2, 0x05
 };
 
+constexpr std::uint8_t kPrologueSPlayerNotifyHitA[17] = {
+    0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0xB9, 0x28, 0xB8, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSPlayerNotifyHitB[17] = {
+    0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0xB9, 0xC8, 0xBC, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSQuestAddMonsterDamage[15] = {
+    0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueSMhKbIsActionHeldThresh[14] = {
+    0x4C, 0x8B, 0x05, 0xF1, 0xEA, 0xD3, 0x04, 0x41, 0x8B, 0x80, 0x58, 0x0E, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSMhMouseIsActionHeldThresh[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x0F, 0x29, 0x74, 0x24, 0x20
+};
+
 HookArena g_arena;
 
 InlineHook g_hk_splayer_tick;
@@ -416,6 +432,11 @@ InlineHook g_hk_smhpad_is_action_held;
 InlineHook g_hk_cmd_rstick_set_kb_axes;
 InlineHook g_hk_squest_inc_stat_action;
 InlineHook g_hk_smhtelemetry_record;
+InlineHook g_hk_splayer_notify_hit_a;
+InlineHook g_hk_splayer_notify_hit_b;
+InlineHook g_hk_squest_add_monster_damage;
+InlineHook g_hk_smhkb_is_action_held_thresh;
+InlineHook g_hk_smhmouse_is_action_held_thresh;
 
 FnSPlayerTick_t           g_orig_splayer_tick                = nullptr;
 FnSPlayerGetMainPlayer_t  g_orig_splayer_get_main_player     = nullptr;
@@ -500,6 +521,10 @@ FnSMhPadGetStick_t             g_orig_smhpad_get_stick_y           = nullptr;
 FnSMhPadIsRawBtn_t             g_orig_smhpad_is_raw_btn            = nullptr;
 FnSMhPadIsAction_t             g_orig_smhpad_is_action             = nullptr;
 FnSMhPadIsAction_t             g_orig_smhpad_is_action_held        = nullptr;
+FnSPlayerNotifyHitA_t           g_orig_splayer_notify_hit_a        = nullptr;
+FnSPlayerNotifyHitB_t           g_orig_splayer_notify_hit_b        = nullptr;
+FnSQuestAddMonsterDamage_t      g_orig_squest_add_monster_damage   = nullptr;
+FnSMhMouseIsActionHeldThresh_t  g_orig_smhmouse_is_action_held_thresh = nullptr;
 
 // Sparse shadow cUserData save for P1.1 Control Profile Isolation:
 // Reserves 0x26CC00 B (PAGE_NOACCESS) and commits ONLY the single 4 KB page at +0x140000.
@@ -722,97 +747,22 @@ void __fastcall Detour_CUnitExecMovePhase2(void* unit) {
     reinterpret_cast<FnVoidPtr_t>(vft[0x50U / 8U])(unit);
 }
 
-bool HasUnitDtiNamePtr(void* unit, std::uintptr_t ptrRva) {
-    if (!unit || !g_base) return false;
-    void** vft = CRefAt<void**>(unit, 0U);
-    if (!vft || !vft[4]) return false;
-    using FnGetDti_t = void*(__fastcall*)(void*);
-    void* dti = reinterpret_cast<FnGetDti_t>(vft[4])(unit);
-    void* targetName = ReadGlobalPtr(g_base, ptrRva);
-    if (!targetName) return false;
-    for (int hop = 0; dti && hop < 16; ++hop, dti = CRefAt<void*>(dti, 0x20U)) {
-        if (CRefAt<void*>(dti, 0x08U) == targetName) {
-            return true;
-        }
-    }
-    return false;
+void __fastcall Detour_SPlayerNotifyHitA(void* sPl, void* target) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return;
+    g_orig_splayer_notify_hit_a(sPl, target);
 }
 
-void ApplyAllyHealthRegenAugment(void* pl, const void* msg) {
-    if (!pl || !msg || !IsUnitLive(pl)) return;
-    void** msgVft = CRefAt<void**>(msg, 0U);
-    if (!msgVft || !msgVft[1]) return;
-    using FnGetMsgId_t = std::uint32_t(__fastcall*)(const void*);
-    if (reinterpret_cast<FnGetMsgId_t>(msgVft[1])(msg) != 0x2BU) {
-        return;
-    }
+void __fastcall Detour_SPlayerNotifyHitB(void* sPl, std::uint32_t drawnFlag) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return;
+    g_orig_splayer_notify_hit_b(sPl, drawnFlag);
+}
 
-    const void* hitInfo = CRefAt<const void*>(msg, 0x10U);
-    if (!hitInfo) return;
-
-    const void* target = CRefAt<const void*>(hitInfo, 0x20U);
-    if (!target || !IsUnitLive(target) || ((CRefAt<std::uint8_t>(target, kOffUnitTagBit) >> 1) & 1U) == 0U) {
-        return;
-    }
-
-    void* wp = CRefAt<void*>(pl, kOffUPlayerCurWeapon);
-    if (!wp || !IsUnitLive(wp)) return;
-
-    const std::uint32_t hitKind = EngineFn<FnHitInfoGetAugHitKind_t>(g_base, kRvaFnHitInfoGetAugHitKind)(hitInfo);
-    if (static_cast<std::uint32_t>(hitKind - 1U) > 1U) {
-        return;
-    }
-
-    void* attacker = CRefAt<void*>(hitInfo, 0x08U);
-    if (attacker && IsUnitLive(attacker)) {
-        if (HasUnitDtiNamePtr(attacker, kRvaPtrUHumanClawDtiName) ||
-            HasUnitDtiNamePtr(attacker, kRvaPtrUShellClawConstShotDtiName) ||
-            HasUnitDtiNamePtr(attacker, kRvaPtrUShellClawConstShotWp04DtiName)) {
-            return;
-        }
-    }
-
-    const std::int32_t augLv = CRefAt<std::int32_t>(wp, kOffUWeaponHealthAugLevel);
-    if (augLv <= 0 || augLv > 7) return;
-
-    if (CRefAt<float>(pl, kOffUPlayerHealthAugCd) > 0.0f) {
-        return;
-    }
-
-    bool isMr = false;
-    if (const void* meleeData = CRefAt<const void*>(wp, 0x1D70U)) {
-        isMr = (CRefAt<std::uint8_t>(meleeData, 0x1CU) >= 8U);
-    } else if (const void* gunData = CRefAt<const void*>(wp, 0x1D78U)) {
-        isMr = (CRefAt<std::uint8_t>(gunData, 0x20U) >= 8U);
-    }
-
-    void* pPlParam = ReadGlobalPtr(g_base, kRvaGlobalPlParam);
-    if (!pPlParam) return;
-
-    float mult = 1.0f;
-    if (attacker && IsUnitLive(attacker) &&
-        ((CRefAt<std::uint32_t>(attacker, kOffUnitTagBit) >> 10) & 1U) != 0U) {
-        if (const void* shParam = CRefAt<const void*>(attacker, 0x288U)) {
-            if (CRefAt<std::uint32_t>(shParam, 0x3A8U) == 9U) {
-                mult = CRefAt<float>(pPlParam, isMr ? 0x30F8U : 0x30F4U);
-            }
-        }
-    }
-
-    const float dmg = CRefAt<float>(msg, 0x1CU);
-    if (dmg <= 0.0f) return;
-
-    const float rate = CRefAt<float>(pPlParam, (isMr ? 0x3094U : 0x3068U) + static_cast<std::size_t>(augLv) * 4U);
-    const float healAmt = dmg * rate * mult;
-    if (healAmt <= 0.0f) return;
-
-    EngineFn<FnUPlayerHeal_t>(g_base, kRvaFnUPlayerHeal)(pl, healAmt, 0U);
-    const float cd = CRefAt<float>(pPlParam, isMr ? 0x30B8U : 0x30B4U);
-    RefAt<float>(pl, kOffUPlayerHealthAugCd) = cd;
-    if (g_ally.health_aug_procs.fetch_add(1, std::memory_order_relaxed) == 0ULL) {
-        Logf("[AUG ] Ally health regen augment active (lv=%d, mr=%d, dmg=%.1f, heal=%.1f, cd=%.2fs).",
-             augLv, isMr ? 1 : 0, dmg, healAmt, cd);
-    }
+void __fastcall Detour_SQuestAddMonsterDamage(void* sQuest, std::int32_t monsterId, std::int32_t dmg) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return;
+    g_orig_squest_add_monster_damage(sQuest, monsterId, dmg);
 }
 
 void __fastcall Detour_UPlayerOnMessage(void* pl, void* msg) {
@@ -821,9 +771,12 @@ void __fastcall Detour_UPlayerOnMessage(void* pl, void* msg) {
     if (pl && allyPre && pl == allyPre &&
         g_ally.state.load(std::memory_order_acquire) == kStateActive) {
         AllyExecContextScope execScope(true);
+        const float prevAugCd = CRefAt<float>(pl, kOffUPlayerHealthAugCd);
         g_orig_uplayer_on_message(pl, msg);
-        if (msg) {
-            ApplyAllyHealthRegenAugment(pl, msg);
+        const float newAugCd = CRefAt<float>(pl, kOffUPlayerHealthAugCd);
+        if (prevAugCd <= 0.0f && newAugCd > 0.0f &&
+            g_ally.health_aug_procs.fetch_add(1, std::memory_order_relaxed) == 0ULL) {
+            Logf("[AUG ] Native Ally health regen augment triggered (cd=%.2fs).", newAugCd);
         }
         return;
     }
@@ -1215,7 +1168,9 @@ void __fastcall Detour_WideRangeHeal(void* ctrl) {
 void __fastcall Detour_UPlayerConsumeItem(void* pl, std::int32_t count) {
     DetourActiveGuard guard;
     if (pl && pl == g_ally.player.load(std::memory_order_acquire)) {
-        HandleAllyConsumeItem(pl, count);
+        AllyExecContextScope execScope(true);
+        AllyPouchContextScope pouchScope;
+        g_orig_uplayer_consume_item(pl, count);
         return;
     }
     g_orig_uplayer_consume_item(pl, count);
@@ -2034,6 +1989,27 @@ std::uint8_t __fastcall Detour_SMhPadIsActionHeld(void* sPad, std::uint32_t acti
     return static_cast<std::uint8_t>(HasAllyPadAction(g_ally.virtual_pad.cur_vpad_bits, actionIdx));
 }
 
+std::uint8_t __fastcall Detour_SMhKbIsActionHeldThresh(void* kb, std::uint32_t actionIdx, float thresh) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return 0U;
+
+    // The native keyboard prologue reads sMhPad via RIP-relative addressing.
+    void* sPad = ReadGlobalPtr(g_base, kRvaGlobalSMhPad);
+    if (!kb || !sPad) return 0U;
+    if (((CRefAt<std::uint32_t>(sPad, 0xE58U) >> 1) & 1U) != 0U ||
+        ((CRefAt<std::uint32_t>(sPad, 0xE78U) >> 1) & 1U) != 0U) {
+        return 0U;
+    }
+    return static_cast<std::uint8_t>(
+        thresh <= CRefAt<float>(kb, 0x1420U + static_cast<std::size_t>(actionIdx) * 4U));
+}
+
+std::uint8_t __fastcall Detour_SMhMouseIsActionHeldThresh(void* mouse, std::uint32_t actionIdx, float thresh) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return 0U;
+    return g_orig_smhmouse_is_action_held_thresh(mouse, actionIdx, thresh);
+}
+
 void __fastcall Detour_CmdRStickSetKbAxes(void* rStick, std::uint8_t downFlag, std::uint8_t leftFlag,
                                         std::uint8_t rightFlag, std::uint8_t upFlag) {
     DetourActiveGuard guard;
@@ -2082,6 +2058,11 @@ void __fastcall Detour_SMhTelemetryRecord(void* mgr, std::uint32_t idx) {
 
 bool RemoveAllHooksInternal() {
     bool allRestored = true;
+    allRestored = RemoveHook(g_hk_smhmouse_is_action_held_thresh) && allRestored;
+    allRestored = RemoveHook(g_hk_smhkb_is_action_held_thresh) && allRestored;
+    allRestored = RemoveHook(g_hk_squest_add_monster_damage) && allRestored;
+    allRestored = RemoveHook(g_hk_splayer_notify_hit_b) && allRestored;
+    allRestored = RemoveHook(g_hk_splayer_notify_hit_a) && allRestored;
     allRestored = RemoveHook(g_hk_smhtelemetry_record) && allRestored;
     allRestored = RemoveHook(g_hk_squest_inc_stat_action) && allRestored;
     allRestored = RemoveHook(g_hk_cmd_rstick_set_kb_axes) && allRestored;
@@ -2781,6 +2762,36 @@ bool InstallAllHooks() {
         kPrologueSMhTelemetryRecord, sizeof(kPrologueSMhTelemetryRecord),
         reinterpret_cast<void*>(&Detour_SMhTelemetryRecord));
 
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_splayer_notify_hit_a, "sPlayer::notifyHitA", g_base + kRvaHookSPlayerNotifyHitA,
+        kPrologueSPlayerNotifyHitA, sizeof(kPrologueSPlayerNotifyHitA),
+        reinterpret_cast<void*>(&Detour_SPlayerNotifyHitA),
+        reinterpret_cast<void**>(&g_orig_splayer_notify_hit_a));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_splayer_notify_hit_b, "sPlayer::notifyHitB", g_base + kRvaHookSPlayerNotifyHitB,
+        kPrologueSPlayerNotifyHitB, sizeof(kPrologueSPlayerNotifyHitB),
+        reinterpret_cast<void*>(&Detour_SPlayerNotifyHitB),
+        reinterpret_cast<void**>(&g_orig_splayer_notify_hit_b));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_squest_add_monster_damage, "sQuest::addMonsterDamage", g_base + kRvaHookSQuestAddMonsterDamage,
+        kPrologueSQuestAddMonsterDamage, sizeof(kPrologueSQuestAddMonsterDamage),
+        reinterpret_cast<void*>(&Detour_SQuestAddMonsterDamage),
+        reinterpret_cast<void**>(&g_orig_squest_add_monster_damage));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_smhkb_is_action_held_thresh, "sMhKb::isActionHeldThresh", g_base + kRvaHookSMhKbIsActionHeldThresh,
+        kPrologueSMhKbIsActionHeldThresh, sizeof(kPrologueSMhKbIsActionHeldThresh),
+        reinterpret_cast<void*>(&Detour_SMhKbIsActionHeldThresh));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhmouse_is_action_held_thresh, "sMhMouse::isActionHeldThresh",
+        g_base + kRvaHookSMhMouseIsActionHeldThresh,
+        kPrologueSMhMouseIsActionHeldThresh, sizeof(kPrologueSMhMouseIsActionHeldThresh),
+        reinterpret_cast<void*>(&Detour_SMhMouseIsActionHeldThresh),
+        reinterpret_cast<void**>(&g_orig_smhmouse_is_action_held_thresh));
+
     if (!ok) {
         SetOrigRequestItemFn(nullptr);
         SetOrigRequestGestureFn(nullptr);
@@ -2840,7 +2851,19 @@ bool IsHostMainPlayer(void* sPl, const void* pl) {
 }
 
 bool IsUMhCameraDti(void* cam) {
-    return HasUnitDtiNamePtr(cam, kRvaPtrUMhCameraDtiName);
+    if (!cam || !g_base) return false;
+    void** vft = CRefAt<void**>(cam, 0U);
+    if (!vft || !vft[4]) return false;
+    using FnGetDti_t = void*(__fastcall*)(void*);
+    void* dti = reinterpret_cast<FnGetDti_t>(vft[4])(cam);
+    const void* cameraName = ReadGlobalPtr(g_base, kRvaPtrUMhCameraDtiName);
+    if (!cameraName) return false;
+    for (int hop = 0; dti && hop < 16; ++hop, dti = CRefAt<void*>(dti, 0x20U)) {
+        if (CRefAt<void*>(dti, 0x08U) == cameraName) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void InvokeOrigUPlayerOnMessage(void* pl, void* msg) {

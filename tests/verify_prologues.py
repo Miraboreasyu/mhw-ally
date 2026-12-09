@@ -41,7 +41,7 @@ CALLER_TABLES_H = os.path.join(SRC_DIR, "caller_tables.h")
 GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
 
 # (display_name, rva, expected_bytes, hook_kind)
-# hook_kind is "Trampoline" (83 hooks) or "DirectReplace" (14 hooks).
+# hook_kind is "Trampoline" (87 hooks) or "DirectReplace" (15 hooks).
 PROLOGUES = [
     (
         "sPlayer::getMainPlayer",
@@ -655,6 +655,42 @@ PROLOGUES = [
         bytes([0x4C, 0x8B, 0xC1, 0x3B, 0x51, 0x48, 0x73, 0x53, 0x8B, 0xD2, 0x48, 0xC1, 0xE2, 0x05]),
         "DirectReplace",
     ),
+    (
+        "sPlayer::notifyHitA",
+        0x1B40E70,
+        bytes([
+            0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20,
+            0x48, 0x8D, 0xB9, 0x28, 0xB8, 0x00, 0x00,
+        ]),
+        "Trampoline",
+    ),
+    (
+        "sPlayer::notifyHitB",
+        0x1B41000,
+        bytes([
+            0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20,
+            0x48, 0x8D, 0xB9, 0xC8, 0xBC, 0x00, 0x00,
+        ]),
+        "Trampoline",
+    ),
+    (
+        "sQuest::addMonsterDamage",
+        0x1B4D550,
+        bytes([0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20]),
+        "Trampoline",
+    ),
+    (
+        "sMhKb::isActionHeldThresh",
+        0x0485A60,
+        bytes([0x4C, 0x8B, 0x05, 0xF1, 0xEA, 0xD3, 0x04, 0x41, 0x8B, 0x80, 0x58, 0x0E, 0x00, 0x00]),
+        "DirectReplace",
+    ),
+    (
+        "sMhMouse::isActionHeldThresh",
+        0x0489030,
+        bytes([0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x0F, 0x29, 0x74, 0x24, 0x20]),
+        "Trampoline",
+    ),
 ]
 
 # Vtable-only methods verified in Ghidra 12.2 + text_1523.bin (preceded by INT3 0xCC padding)
@@ -689,6 +725,7 @@ CALL_TARGETS = [
     ("PlMaster::updateTimers", 0x1190B90),
     ("PlMaster::postCmd", 0x118E350),
     ("PlMaster::toggleSprint", 0x11A9920),
+    ("PlMaster::updateSlingerAimFlags", 0x11A46A0),
     ("PlMaster::toggleAim", 0x11A9580),
     ("PlMaster::dashTurn", 0x11A8750),
     ("PlMaster::basePostMove", 0x118DBB0),
@@ -703,16 +740,12 @@ CALL_TARGETS = [
     ("cTransitionCtrl::syncCurrent", 0x026BD00),
     ("uCharacterModel::getCurrentActionId", 0x1BFF740),
     ("uCharacterModel::getCurrentActionSet", 0x1BFF760),
-    ("uPlayer::getMotionCommon", 0x1F62070),
     ("uPlayer::getMotionInput2", 0x1F620A0),
     ("uPlayer::getWeaponType", 0x1F627F0),
     ("uPlayer::getActionCat", 0x1F61F50),
-    ("uPlayer::isAimBlocked", 0x1F632F0),
-    ("uPlayer::isAimSpecial24", 0x1F5AE10),
     ("uPlayer::isDead", 0x1F631C0),
     ("uPlayer::setHp", 0x1F72AB0),
     ("uPlayer::isRiding", 0x2039040),
-    ("sDlc::hasFlag", 0x05DC320),
     ("sUserData::getSelectedSave", 0x1B8DBB0),
     ("sItem::getPouchCount", 0x1896DF0),
     ("rItemData::isInfiniteOrTool", 0x1897FE0),
@@ -747,7 +780,6 @@ CALL_TARGETS = [
     ("uPlayer::isStunned2", 0x1F5AF10),
     ("uPlayer::isBoundOrMounted", 0x1F5ACB0),
     ("uPlayer::canAutoSheathe", 0x20394D0),
-    ("uPlayer::heal", 0x1F628C0),
     ("mountEm::getState", 0x1CB67C0),
     ("mountEm::getType", 0x1CB6400),
     ("uUnit::getCurrentActionFlags", 0x1BFF6F0),
@@ -772,20 +804,17 @@ CALL_TARGETS = [
     ("cpStamina::resetHunger", 0x12FDDF0),
     ("cpStamina::setStamina", 0x12FDE10),
     ("cpStamina::setMaxStamina", 0x12FDE30),
-    ("cObjHitInfo::getAugHitKind", 0x13A2BF0),
     ("LifeRideManager::getRider", 0x1680200),
     ("LifeRideManager::attach", 0x16B2C40),
     ("uPlayer::canSprintCancel", 0x1782460),
     ("cButtonMessage::set4", 0x179F810),
     ("cButtonMessage::set1", 0x179F920),
     ("rItemData::getMaxStack", 0x18974D0),
-    ("uPlayer::hasSkill", 0x1922120),
     ("uPlayer::getSkillParamI32", 0x1922190),
     ("WideRange::checkArea", 0x19A3220),
     ("WideRange::checkFlag", 0x19A3290),
     ("getDefaultBaseHp", 0x19A57A0),
     ("getDefaultBaseStamina", 0x19A57B0),
-    ("isFlag11BMonster", 0x19A5970),
     ("WideRange::getParam", 0x19A7570),
     ("sOtomo::getPalicoAt", 0x1B32DC0),
     ("sOtomo::wideRangeTailraider", 0x1B39220),
@@ -793,11 +822,9 @@ CALL_TARGETS = [
     ("sQuest::isPreservingStam", 0x1B59C70),
     ("uAiEm::hasInitParent", 0x1BA5480),
     ("uAiEm::getParent", 0x1BAD520),
-    ("uAiEm::getParentId", 0x1BAD590),
     ("uAiEm::isLargeMonster", 0x1BAE4E0),
     ("uCharacterModel::setFlagBit", 0x1BFF450),
     ("Monster::getId", 0x1CB4FB0),
-    ("uPlayer::consumePouchItem", 0x1F5A9C0),
     ("uPlayer::loadSlingerMdl", 0x1F57EC0),
     ("uPlayer::hideSlingerArm", 0x1F5B8F0),
     ("uPlayer::showSlingerArm", 0x1F6F490),
@@ -1177,7 +1204,7 @@ def main() -> int:
         print(f"[FAIL] Unclassified kRva* constants in engine_1523.h: {sorted(unaccounted)}")
         ok = False
 
-    # 1. Cross-check kRvaHook* set vs PROLOGUES (97 hooks)
+    # 1. Cross-check kRvaHook* set vs PROLOGUES (102 hooks)
     prologue_by_rva = {rva: (name, exp, kind) for name, rva, exp, kind in PROLOGUES}
     if len(prologue_by_rva) != len(PROLOGUES):
         print("[FAIL] Duplicate RVA inside PROLOGUES list")
@@ -1190,7 +1217,7 @@ def main() -> int:
         )
         ok = False
 
-    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (214 call targets)
+    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (205 call targets)
     call_rva_set = {rva for _, rva in CALL_TARGETS}
     if len(call_rva_set) != len(CALL_TARGETS):
         print("[FAIL] Duplicate RVA inside CALL_TARGETS list")
@@ -1289,9 +1316,15 @@ def main() -> int:
         print(f"[FAIL] game_hooks.cpp: unused kPrologue* definitions: {sorted(unused_prologues)}")
         pair_ok = False
 
-    if set(installed_hk_vars) != set(removals) or len(installed_hk_vars) != len(removals):
-        missing_rm = set(installed_hk_vars) - set(removals)
-        extra_rm = set(removals) - set(installed_hk_vars)
+    installed_hooks = set(installed_hk_vars)
+    removed_hooks = set(removals)
+    if (
+        installed_hooks != removed_hooks
+        or len(installed_hk_vars) != len(installed_hooks)
+        or len(removals) != len(removed_hooks)
+    ):
+        missing_rm = installed_hooks - removed_hooks
+        extra_rm = removed_hooks - installed_hooks
         print(
             f"[FAIL] RemoveAllHooksInternal() mismatch: installed={len(installed_hk_vars)}, "
             f"removed={len(removals)}, missing={sorted(missing_rm)}, extra={sorted(extra_rm)}"
@@ -1306,7 +1339,7 @@ def main() -> int:
     else:
         ok = False
 
-    # 5. Verify all 214 call targets have valid non-padding bytes in .text
+    # 5. Verify all 205 call targets have valid non-padding bytes in .text
     bad_calls = 0
     for name, rva in CALL_TARGETS:
         off = (IMAGE_BASE + rva) - TEXT_VA
@@ -1348,9 +1381,9 @@ def main() -> int:
             f"[0x{text_rva_end:07X}, 0x{IMAGE_RVA_MAX:07X})"
         )
 
-    # 8. Verify caller_tables.h E8 return-RVA tables (125 + 128 + 17 + 30) and zero Deny/ExternalAllow overlap
+    # 8. Verify caller_tables.h E8 return-RVA tables (125 + 127 + 17 + 30) and zero Deny/ExternalAllow overlap
     ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyNullHmCtrlRetRvas", 125, 0x19A5610) and ok
-    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyDenyIsMainRetRvas", 128, 0x1B42DA0) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyDenyIsMainRetRvas", 127, 0x1B42DA0) and ok
     ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyExternalAllowIsMainRetRvas", 17, 0x1B42DA0) and ok
     ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyCtrlSaveRetRvas", 30, 0x1B8DBB0) and ok
     deny_rvas = parse_u32_array(tables_text, "kAllyDenyIsMainRetRvas", CALLER_TABLES_H)

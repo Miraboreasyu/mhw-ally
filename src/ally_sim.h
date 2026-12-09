@@ -24,11 +24,9 @@ void SyncAllyTransformFromHost(void* ally, const void* mainPl);
 void SyncAllyCombatTargetsFromHost(void* ally, void* mainPl);
 
 void TickAllyLocalSimHelpers(void* ally);
-void UpdateAllySlingerAimFlags(void* ctrl, void* ally);
 void ResetAllyPlMasterSafe(void* ctrl);
 void ResetAllyStateSafe(void* pl);
 void FanOutWideRangeFromHostToAlly(void* hostCtrl, void* hostPl);
-void HandleAllyConsumeItem(void* ally, std::int32_t count);
 void DestroyPlMasterWithSTimeGuard(void* ctrl);
 
 bool IsInAllyMove();
