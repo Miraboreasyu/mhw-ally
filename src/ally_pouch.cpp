@@ -451,6 +451,17 @@ AllyExecContextScope::~AllyExecContextScope() {
     }
 }
 
+HostExecContextScope::HostExecContextScope()
+    : allyExecDepth_(tl_ally_exec_depth), allyMovePouch_(tl_ally_move_pouch) {
+    tl_ally_exec_depth = 0;
+    tl_ally_move_pouch = false;
+}
+
+HostExecContextScope::~HostExecContextScope() {
+    tl_ally_exec_depth = allyExecDepth_;
+    tl_ally_move_pouch = allyMovePouch_;
+}
+
 void SetAllyMovePouchFlag(bool active) {
     tl_ally_move_pouch = active;
 }

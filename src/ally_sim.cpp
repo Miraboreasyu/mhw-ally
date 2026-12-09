@@ -1291,11 +1291,11 @@ void IsolateCmdCtrlHostPeripherals(void* ally, void* cmdCtrl,
     EngineFn<FnCmdUpdateButtonCmd_t>(g_base, kRvaFnCmdUpdateButtonCmd)(cmdCtrl, 0x91U, 0x15U, 0.0f, 0U);
 }
 
-class AllyAimMenuBlockScope {
+class AllyHostMenuBlockScope {
 public:
-    AllyAimMenuBlockScope()
+    explicit AllyHostMenuBlockScope(bool maskGui)
         : pad_(ReadGlobalPtr(g_base, kRvaGlobalSMhPad)),
-          gui_(ReadGlobalPtr(g_base, kRvaGlobalSMhGui)) {
+          gui_(maskGui ? ReadGlobalPtr(g_base, kRvaGlobalSMhGui) : nullptr) {
         if (pad_) {
             padMenuBlockA_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockA), 0U);
             padMenuBlockB_ = std::exchange(RefAt<std::uint32_t>(pad_, kOffSMhPadMenuBlockB), 0U);
@@ -1305,7 +1305,7 @@ public:
         }
     }
 
-    ~AllyAimMenuBlockScope() {
+    ~AllyHostMenuBlockScope() {
         if (gui_) {
             RefAt<std::uint8_t>(gui_, kOffSMhGuiMenuBlock) = guiMenuBlock_;
         }
@@ -1315,8 +1315,8 @@ public:
         }
     }
 
-    AllyAimMenuBlockScope(const AllyAimMenuBlockScope&) = delete;
-    AllyAimMenuBlockScope& operator=(const AllyAimMenuBlockScope&) = delete;
+    AllyHostMenuBlockScope(const AllyHostMenuBlockScope&) = delete;
+    AllyHostMenuBlockScope& operator=(const AllyHostMenuBlockScope&) = delete;
 
 private:
     void* const pad_;
@@ -1324,6 +1324,24 @@ private:
     std::uint32_t padMenuBlockA_ = 0U;
     std::uint32_t padMenuBlockB_ = 0U;
     std::uint8_t guiMenuBlock_ = 0U;
+};
+
+class AllyPostMoveHostScope {
+public:
+    AllyPostMoveHostScope()
+        : sPlayer_(ReadGlobalPtr(g_base, kRvaGlobalSPlayer)),
+          mountStamHud_(sPlayer_ ? CRefAt<float>(sPlayer_, kOffSPlayerMountStamHud) : 0.0f) {}
+
+    ~AllyPostMoveHostScope() {
+        if (sPlayer_) {
+            RefAt<float>(sPlayer_, kOffSPlayerMountStamHud) = mountStamHud_;
+        }
+    }
+
+private:
+    AllyHostMenuBlockScope menuBlockScope_{false};
+    void* const sPlayer_;
+    const float mountStamHud_;
 };
 
 void InvokeAllyNativeToggleAim(void* ctrl, void* ally, const MhwAllyControlProfile* ctrlProf) {
@@ -1340,7 +1358,7 @@ void InvokeAllyNativeToggleAim(void* ctrl, void* ally, const MhwAllyControlProfi
 
     AllyExecContextScope execScope(true);
     // Keep the Ally's aim latch independent of host menus.
-    AllyAimMenuBlockScope menuBlockScope;
+    AllyHostMenuBlockScope menuBlockScope(true);
     EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterToggleAim)(ctrl);
 }
 
@@ -1356,205 +1374,34 @@ void InvokeAllySlingerAimFlags(void* ctrl) {
     }
 }
 
-void FanOutWideRangeFromAlly(void* ally) {
-    // Mirror PlMaster::wideRangeFanout (0x14119F9D0) + receiver (0x1411B3630) for ally -> host & Palicos,
-    // without touching sChat, sQuest, or sMhNetwork.
-    if (!ally || !IsUnitLive(ally)) return;
-    const std::uint32_t itemId = CRefAt<std::uint32_t>(ally, 0x7C48U);
+void DeliverLocalWideRange(void* caster, void* target) {
+    const std::uint32_t itemId = CRefAt<std::uint32_t>(caster, 0x7C48U);
     if (itemId == 0U) return;
 
     float radius = 0.0f;
-    float mult   = 0.0f;
-    EngineFn<FnWideRangeGetParam_t>(g_base, kRvaFnWideRangeGetParam)(ally, itemId, &radius, &mult);
+    float mult = 0.0f;
+    EngineFn<FnWideRangeGetParam_t>(g_base, kRvaFnWideRangeGetParam)(caster, itemId, &radius, &mult);
     if (radius <= 0.0f || mult <= 0.0f) return;
 
-    const float r2 = radius * radius;
-    const std::int32_t allyArea = CRefAt<std::int32_t>(ally, 0x7890U);
-    const float ax = CRefAt<float>(ally, kOffUPlayerPos + 0U);
-    const float ay = CRefAt<float>(ally, kOffUPlayerPos + 4U);
-    const float az = CRefAt<float>(ally, kOffUPlayerPos + 8U);
+    const std::uint8_t sameAreaReq = EngineFn<FnWideRangeCheckFlag_t>(g_base, kRvaFnWideRangeCheckFlag)(
+        caster, target, 0x7EU);
+    const std::int32_t casterArea = CRefAt<std::int32_t>(caster, 0x7890U);
+    const std::int32_t targetArea = CRefAt<std::int32_t>(target, 0x7890U);
+    if (EngineFn<FnWideRangeCheckArea_t>(g_base, kRvaFnWideRangeCheckArea)(
+            casterArea, targetArea, sameAreaReq) == 0U) return;
 
-    auto checkFlag = EngineFn<FnWideRangeCheckFlag_t>(g_base, kRvaFnWideRangeCheckFlag);
-    auto checkArea = EngineFn<FnWideRangeCheckArea_t>(g_base, kRvaFnWideRangeCheckArea);
+    const float* casterPos = &CRefAt<float>(caster, kOffUPlayerPos);
+    const float* targetPos = &CRefAt<float>(target, kOffUPlayerPos);
+    const float dx = casterPos[0] - targetPos[0];
+    const float dy = casterPos[1] - targetPos[1];
+    const float dz = casterPos[2] - targetPos[2];
+    if (dx * dx + dy * dy + dz * dz > radius * radius) return;
 
-    // 1. Ally -> Host mainPlayer
-    if (void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer)) {
-        void* mainPl = GetHostMainPlayer(sPl);
-        if (mainPl && mainPl != ally && IsUnitLive(mainPl) &&
-            EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(mainPl) == 0U &&
-            EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(mainPl) == 0U) {
-            const std::uint8_t sameReq = checkFlag(ally, mainPl, 0x7EU);
-            const std::int32_t hostArea = CRefAt<std::int32_t>(mainPl, 0x7890U);
-            if (checkArea(allyArea, hostArea, sameReq) != 0U) {
-                const float dx = ax - CRefAt<float>(mainPl, kOffUPlayerPos + 0U);
-                const float dy = ay - CRefAt<float>(mainPl, kOffUPlayerPos + 4U);
-                const float dz = az - CRefAt<float>(mainPl, kOffUPlayerPos + 8U);
-                if (dx * dx + dy * dy + dz * dz <= r2) {
-                    const std::int32_t allyIdx = EngineFn<FnUPlayerGetIndexInSession_t>(
-                        g_base, kRvaFnUPlayerGetIndexInSession)(ally, 0x80U);
-                    EngineFn<FnUPlayerUseHealingItem_t>(g_base, kRvaFnUPlayerUseHealingItem)(
-                        mainPl, itemId, allyIdx >= 0 ? allyIdx : 0, mult, nullptr);
-                    g_ally.wide_range_heals.fetch_add(1, std::memory_order_relaxed);
-                }
-            }
-        }
-    }
-
-    // 2. Ally -> Palicos & Tailraiders
-    if (void* sOtomo = ReadGlobalPtr(g_base, kRvaGlobalSOtomo)) {
-        auto getPalicoAt  = EngineFn<FnSOtomoGetPalicoAt_t>(g_base, kRvaFnSOtomoGetPalicoAt);
-        auto getOwner     = EngineFn<FnUOtomoGetOwner_t>(g_base, kRvaFnUOtomoGetOwner);
-        auto getOtomoArea = EngineFn<FnUOtomoGetAreaId_t>(g_base, kRvaFnUOtomoGetAreaId);
-        auto otomoUseItem = EngineFn<FnUOtomoUseItem_t>(g_base, kRvaFnUOtomoUseItem);
-        for (std::uint32_t i = 0; i < 2U; ++i) {
-            void* palico = getPalicoAt(sOtomo, i);
-            if (!palico || !IsUnitLive(palico)) continue;
-            void** ownerSlot = getOwner(palico);
-            void* owner = (ownerSlot && *ownerSlot && IsUnitLive(*ownerSlot)) ? *ownerSlot : nullptr;
-            const std::uint8_t sameReq = checkFlag(ally, owner, 0x7EU);
-            if (checkArea(allyArea, getOtomoArea(palico), sameReq) != 0U) {
-                const float dx = ax - CRefAt<float>(palico, kOffUPlayerPos + 0U);
-                const float dy = ay - CRefAt<float>(palico, kOffUPlayerPos + 4U);
-                const float dz = az - CRefAt<float>(palico, kOffUPlayerPos + 8U);
-                if (dx * dx + dy * dy + dz * dz <= r2) {
-                    otomoUseItem(palico, itemId, mult);
-                }
-            }
-        }
-        EngineFn<FnSOtomoWideRangeTailraider_t>(g_base, kRvaFnSOtomoWideRangeTailraider)(
-            sOtomo, itemId, &CRefAt<float>(ally, kOffUPlayerPos), radius, mult);
-    }
-}
-
-void PostMoveAllyFlagsAndOob(void* ctrl, void* ally) {
-    auto setFlag = EngineFn<FnUHumanSetSpecialFlag_t>(g_base, kRvaFnUHumanSetSpecialFlag);
-    if (HasLiveAllyCamera() &&
-        EngineFn<FnUPlayerU8_t>(g_base, kRvaFnPlMasterCheckFlag11B)(ctrl) != 0U) {
-        setFlag(ally, 0x11BU);
-    }
-
-    const float t5018 = CRefAt<float>(ctrl, 0x5018U) - CRefAt<float>(ally, kOffUnitDeltaSec);
-    if (t5018 > 0.0f) {
-        RefAt<float>(ctrl, 0x5018U) = t5018;
-        setFlag(ally, 0x11FU);
-    } else {
-        RefAt<float>(ctrl, 0x5018U) = 0.0f;
-    }
-
-    if (CRefAt<std::uint8_t>(ctrl, 0x501DU) != 0U) {
-        setFlag(ally, 0x121U);
-    }
-
-    if (CRefAt<std::uint8_t>(ctrl, 0x4FB4U) != 0U) {
-        RefAt<std::uint8_t>(ctrl, 0x4FB4U) = 0U;
-        void** vft = CRefAt<void**>(ally, 0);
-        if (vft && vft[0x3A8U / 8U]) {
-            EngineFn<FnVoidPtr_t>(0, reinterpret_cast<std::uintptr_t>(vft[0x3A8U / 8U]))(ally);
-        }
-    }
-
-    bool forceOobTp = false;
-    if (0.0f <= CRefAt<float>(ctrl, 0x4FC4U)) {
-        bool allowOob = true;
-        if (CRefAt<std::int32_t>(ally, kOffUPlayerActionSet) == 1) {
-            const std::int32_t aid = CRefAt<std::int32_t>(ally, kOffUPlayerActionId);
-            const std::uint32_t uaid = static_cast<std::uint32_t>(aid);
-            if ((uaid - 0x2BFU) < 2U || aid == 0x124 ||
-                static_cast<std::uint32_t>(aid - 0x140) < 2U || aid == 0x2C2) {
-                allowOob = false;
-            }
-        }
-        const float fallThresh = CRefAt<float>(reinterpret_cast<const void*>(g_base), kRvaFloatOobFallSpeed);
-        if (fallThresh <= CRefAt<float>(ally, 0x14A4U) || !allowOob) {
-            RefAt<std::uint8_t>(ctrl, 0x4FCCU)  = 0U;
-            RefAt<std::uint64_t>(ctrl, 0x4FC4U) = 0ULL;
-        } else {
-            const float waitLim = (CRefAt<std::uint8_t>(ally, 0x13B18U) != 0U)
-                ? 0.0f
-                : CRefAt<float>(reinterpret_cast<const void*>(g_base), kRvaFloatOobWaitSec);
-            const float nextWait = CRefAt<float>(ally, kOffUnitDeltaSec) + CRefAt<float>(ctrl, 0x4FC8U);
-            RefAt<float>(ctrl, 0x4FC8U) = nextWait;
-            if (waitLim < nextWait) {
-                const std::uint8_t st = CRefAt<std::uint8_t>(ctrl, 0x4FCCU);
-                if (st == 0U) {
-                    if (void* dmgCheck = CRefAt<void*>(ally, kOffUPlayerDmgCheck)) {
-                        EngineFn<FnVoidPtr_t>(g_base, kRvaFnDmgCheckOobTrigger)(dmgCheck);
-                    }
-                    RefAt<float>(ctrl, 0x4FC8U) = 0.0f;
-                    RefAt<float>(ctrl, 0x4FC4U) = -1.0f;
-                    RefAt<std::uint8_t>(ctrl, 0x4FCCU) = 1U;
-                } else if (st == 1U) {
-                    forceOobTp = true;
-                    RefAt<std::uint8_t>(ctrl, 0x4FCCU)  = 0U;
-                    RefAt<std::uint64_t>(ctrl, 0x4FC4U) = 0ULL;
-                }
-            }
-        }
-    } else {
-        RefAt<float>(ctrl, 0x4FC4U) += CRefAt<float>(ally, kOffUnitDeltaSec);
-    }
-
-    const float minY = CRefAt<float>(reinterpret_cast<const void*>(g_base), kRvaFloatOobMinY);
-    if (CRefAt<float>(ally, kOffUPlayerPos + 4U) < minY || forceOobTp) {
-        const auto* zeroCheck = reinterpret_cast<const float*>(g_base + kRvaFloatOobZeroCheckX);
-        const float* tpTarget = &CRefAt<float>(ally, 0x13CA0U);
-        float fallbackPos[4] = {};
-        if (tpTarget[0] == zeroCheck[0] && tpTarget[1] == zeroCheck[1] && tpTarget[2] == zeroCheck[2]) {
-            const auto* fbOff = reinterpret_cast<const float*>(g_base + kRvaFloatOobFallbackX);
-            const float scale = CRefAt<float>(reinterpret_cast<const void*>(g_base), kRvaFloatOobStepScale);
-            fallbackPos[0] = fbOff[0] * scale + CRefAt<float>(ally, 0x13CB0U);
-            fallbackPos[1] = fbOff[1] * scale + CRefAt<float>(ally, 0x13CB4U);
-            fallbackPos[2] = fbOff[2] * scale + CRefAt<float>(ally, 0x13CB8U);
-            fallbackPos[3] = 0.0f;
-            tpTarget = fallbackPos;
-        }
-        void** vft = CRefAt<void**>(ally, 0);
-        if (vft && vft[0x270U / 8U]) {
-            using FnOobTp_t = void(__fastcall*)(void*, const float*, std::uint64_t);
-            reinterpret_cast<FnOobTp_t>(vft[0x270U / 8U])(ally, tpTarget, 0ULL);
-        }
-    }
-}
-
-void PostMoveAllyMountStamina(void* ally) {
-    if (EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsMounted)(ally, 0U) == 0U) {
-        return;
-    }
-    EngineFn<FnUHumanSetSpecialFlag_t>(g_base, kRvaFnUHumanSetSpecialFlag)(ally, 0x79U);
-    if (((CRefAt<std::uint32_t>(ally, 0x8950U) >> 1) & 1U) != 0U) {
-        return;
-    }
-
-    void* mountEm = CRefAt<void*>(ally, 0x78E8U);
-    if (!mountEm || !IsUnitLive(mountEm)) return;
-
-    const std::int32_t st = EngineFn<FnMountEmGetState_t>(g_base, kRvaFnMountEmGetState)(
-        mountEm, CRefAt<std::uint32_t>(ally, 0x7900U));
-    if (st != 2 && st != 3) return;
-
-    const std::uint32_t mtype = EngineFn<FnMountEmGetType_t>(g_base, kRvaFnMountEmGetType)(mountEm);
-    void* pPlParam = ReadGlobalPtr(g_base, kRvaGlobalPlParam);
-    if (mtype == 0xFFFFFFFFU || !pPlParam) return;
-
-    float drain = CRefAt<float>(pPlParam, 0x670U + static_cast<std::size_t>(mtype) * 0x18U);
-    if (st == 2) {
-        void* actFlags = EngineFn<FnGetCurrentActionFlags_t>(g_base, kRvaFnGetCurrentActionFlags)(ally, 0U);
-        if (actFlags &&
-            EngineFn<FnCheckActionFlagInList_t>(g_base, kRvaFnCheckActionFlagInList)(
-                actFlags, reinterpret_cast<const void*>(g_base + kRvaDataMountActFlags), 3U) != 0U) {
-            drain *= CRefAt<float>(pPlParam, 0x360U);
-        }
-    }
-    if (static_cast<std::int32_t>(mtype) < 3) {
-        void* statusMgr = CRefAt<void*>(ally, 0x7D20U);
-        const float mult = statusMgr
-            ? EngineFn<FnStatusMgrMountStamMult_t>(g_base, kRvaFnStatusMgrMountStamMult)(statusMgr)
-            : 1.0f;
-        drain = mult * drain * CRefAt<float>(ally, kOffUnitDeltaSec);
-    }
-    if (void* stamMgr = CRefAt<void*>(ally, kOffUPlayerStaminaMgr)) {
-        EngineFn<FnStaminaDecrease_t>(g_base, kRvaFnStaminaDecrease)(stamMgr, drain);
-    }
+    const std::int32_t casterIdx = EngineFn<FnUPlayerGetIndexInSession_t>(
+        g_base, kRvaFnUPlayerGetIndexInSession)(caster, 0x80U);
+    EngineFn<FnUPlayerUseHealingItem_t>(g_base, kRvaFnUPlayerUseHealingItem)(
+        target, itemId, std::max(casterIdx, 0), mult, nullptr);
+    g_ally.wide_range_heals.fetch_add(1, std::memory_order_relaxed);
 }
 
 void PublishAllyTelemetry(void* ctrl, void* ally, void* mainPl, void* mainCtrl,
@@ -2630,41 +2477,14 @@ void ResetAllyStateSafe(void* pl) {
     g_last_frame_input = AllyFrameInput{};
 }
 
-void FanOutWideRangeFromHostToAlly(void* hostCtrl, void* hostPl) {
-    // Called after PlMaster::wideRangeFanout (0x14119F9D0) for host mainPlayer -> fan out to ally.
-    if (!hostCtrl || !hostPl || !IsUnitLive(hostPl)) return;
+void FanOutWideRangeFromHostToAlly(void* hostPl) {
     void* ally = g_ally.player.load(std::memory_order_acquire);
-    if (!ally || ally == hostPl || !IsUnitLive(ally)) return;
+    if (!ally || !hostPl || ally == hostPl || !IsUnitLive(hostPl) || !IsUnitLive(ally)) return;
     if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(ally) != 0U) return;
     if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U) return;
 
-    const std::uint32_t itemId = CRefAt<std::uint32_t>(hostPl, 0x7C48U);
-    if (itemId == 0U) return;
-
-    float radius = 0.0f;
-    float mult   = 0.0f;
-    EngineFn<FnWideRangeGetParam_t>(g_base, kRvaFnWideRangeGetParam)(hostPl, itemId, &radius, &mult);
-    if (radius <= 0.0f || mult <= 0.0f) return;
-
-    const std::uint8_t sameReq = EngineFn<FnWideRangeCheckFlag_t>(g_base, kRvaFnWideRangeCheckFlag)(
-        hostPl, ally, 0x7EU);
-    const std::int32_t hostArea = CRefAt<std::int32_t>(hostPl, 0x7890U);
-    const std::int32_t allyArea = CRefAt<std::int32_t>(ally, 0x7890U);
-    if (EngineFn<FnWideRangeCheckArea_t>(g_base, kRvaFnWideRangeCheckArea)(hostArea, allyArea, sameReq) == 0U) {
-        return;
-    }
-
-    const float dx = CRefAt<float>(hostPl, kOffUPlayerPos + 0U) - CRefAt<float>(ally, kOffUPlayerPos + 0U);
-    const float dy = CRefAt<float>(hostPl, kOffUPlayerPos + 4U) - CRefAt<float>(ally, kOffUPlayerPos + 4U);
-    const float dz = CRefAt<float>(hostPl, kOffUPlayerPos + 8U) - CRefAt<float>(ally, kOffUPlayerPos + 8U);
-    if (dx * dx + dy * dy + dz * dz > radius * radius) return;
-
-    const std::int32_t hostIdx = EngineFn<FnUPlayerGetIndexInSession_t>(
-        g_base, kRvaFnUPlayerGetIndexInSession)(hostPl, 0x80U);
     AllyPouchContextScope pouchScope;
-    EngineFn<FnUPlayerUseHealingItem_t>(g_base, kRvaFnUPlayerUseHealingItem)(
-        ally, itemId, hostIdx >= 0 ? hostIdx : 0, mult, nullptr);
-    g_ally.wide_range_heals.fetch_add(1, std::memory_order_relaxed);
+    DeliverLocalWideRange(hostPl, ally);
 }
 
 void DestroyPlMasterWithSTimeGuard(void* ctrl) {
@@ -3142,49 +2962,25 @@ void __fastcall Detour_AllyPlMasterPostMove(void* ctrl) {
         return;
     }
 
-    AllyPouchContextScope pouchScope;
     g_ally.post_ticks.fetch_add(1, std::memory_order_relaxed);
-    EngineFn<FnPlMasterBasePostMove_t>(g_base, kRvaFnPlMasterBasePostMove)(ctrl);
-
-    // Mirror PlMaster::postMove (0x14119A390) L70-76: re-seed condition RNG on first action after reset,
-    // then clear queued action-start/end counters (vanilla FUN_1411988F0 without online network packets).
-    if (CRefAt<std::uint8_t>(ctrl, 0x4C7BU) != 0U &&
-        (CRefAt<std::uint32_t>(ctrl, 0x49E0U) != 0U || CRefAt<std::uint32_t>(ctrl, 0x4A30U) != 0U)) {
-        RefAt<std::uint8_t>(ctrl, 0x4C7BU) = 0U;
-        EngineFn<FnVoidPtr_t>(g_base, kRvaFnUPlayerReseedCondRng)(ally);
-    }
-    RefAt<std::uint32_t>(ctrl, 0x49E0U) = 0U;
-    RefAt<std::uint32_t>(ctrl, 0x4A10U) = 0U;
-    RefAt<std::uint32_t>(ctrl, 0x4A30U) = 0U;
-    RefAt<std::uint8_t>(ctrl,  0x50D8U) = 0U;
-
-    // Mirror PlMaster::postMove (0x14119A390) L77-82: rising bit 14 of +0x8948 triggers Wide-Range/Powder fan-out.
-    if (((CRefAt<std::uint32_t>(ally, 0x8948U) >> 14) & 1U) != 0U &&
-        ((CRefAt<std::uint32_t>(ally, 0x89A8U) >> 14) & 1U) == 0U) {
-        FanOutWideRangeFromAlly(ally);
+    const bool triggerWideRange = ((CRefAt<std::uint32_t>(ally, 0x8948U) >> 14) & 1U) != 0U &&
+                                  ((CRefAt<std::uint32_t>(ally, 0x89A8U) >> 14) & 1U) == 0U;
+    if (HasLiveAllyCamera()) {
+        AllyPouchContextScope pouchScope;
+        AllyExecContextScope execScope(true);
+        AllyPostMoveHostScope hostScope;
+        EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterVftPostMove)(ctrl);
     }
 
-    PostMoveAllyFlagsAndOob(ctrl, ally);
-    PostMoveAllyMountStamina(ally);
-
-    // Mirror PlMaster::postMove (0x14119A390) L256-365: clear arr[i][0x34] = 0 WITHOUT zeroing cntOff
-    // so RunAllyPostLateMove's TickAllySceneInteract can match ctrl+0x4E10/0x4E68 transitions cleanly
-    // right after uHuman::lateMove calls cButtonMessage::resetPerFrame (0x14179F4B0).
-    struct TransCacheDesc { std::size_t arrOff; std::size_t cntOff; std::uint64_t maxCap; };
-    constexpr TransCacheDesc kCaches[5] = {
-        {0x4C88U, 0x4C98U,  2ULL},
-        {0x4CA0U, 0x4DE0U, 40ULL},
-        {0x4DE8U, 0x4E08U,  4ULL},
-        {0x4E10U, 0x4E60U, 10ULL},
-        {0x4E68U, 0x4EA8U,  8ULL},
-    };
-    for (const TransCacheDesc& c : kCaches) {
-        const std::uint64_t cnt = std::min<std::uint64_t>(CRefAt<std::uint64_t>(ctrl, c.cntOff), c.maxCap);
-        auto** arr = reinterpret_cast<std::uint8_t**>(reinterpret_cast<std::uint8_t*>(ctrl) + c.arrOff);
-        for (std::uint64_t i = 0; i < cnt; ++i) {
-            if (arr[i]) {
-                arr[i][0x34U] = 0U;
-            }
+    if (triggerWideRange) {
+        void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
+        void* mainPl = sPl ? GetHostMainPlayer(sPl) : nullptr;
+        if (mainPl && mainPl != ally && IsUnitLive(mainPl) &&
+            EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(mainPl) == 0U &&
+            EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(mainPl) == 0U) {
+            // The outer uPlayer::move scope would suppress the host item effects.
+            HostExecContextScope hostScope;
+            DeliverLocalWideRange(ally, mainPl);
         }
     }
     ClearAllyMoveFlag();

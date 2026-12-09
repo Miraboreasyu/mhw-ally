@@ -872,15 +872,19 @@ void TickAllyLifecyclePost(void* sPl) {
 
         void* cam = EngineFn<FnSMhUnitNewUnit_t>(g_base, kRvaFnSMhUnitNewUnit)(
             sUnit, reinterpret_cast<const void*>(g_base + kRvaDtiUMhCamera));
-        if (cam) {
-            EngineFn<FnSMhUnitAddBottom_t>(g_base, kRvaFnSMhUnitAddBottom)(sUnit, 0x10, cam, 0x400000U, 0);
-            if (void* csMgr = EngineFn<FnCUnitRefGetMgr_t>(g_base, kRvaFnCUnitRefGetMgr)()) {
-                EngineFn<FnCUnitRefAssign_t>(g_base, kRvaFnCUnitRefAssign)(
-                    csMgr, pl, reinterpret_cast<std::uint8_t*>(cam) + kOffUMhCamTargetPlayer);
-            }
-            EngineFn<FnUPlayerAttachCamera_t>(g_base, kRvaFnUPlayerAttachCamera)(pl, cam);
-            g_ally.cam.store(cam, std::memory_order_release);
+        if (!cam) {
+            Logf("[ALLY] uMhCamera allocation failed; cancelling spawn.");
+            EngineFn<FnSMhUnitKill_t>(g_base, kRvaFnSMhUnitKill)(sUnit, pl);
+            DespawnAllyMainThread("cam_alloc_failed");
+            return;
         }
+        EngineFn<FnSMhUnitAddBottom_t>(g_base, kRvaFnSMhUnitAddBottom)(sUnit, 0x10, cam, 0x400000U, 0);
+        if (void* csMgr = EngineFn<FnCUnitRefGetMgr_t>(g_base, kRvaFnCUnitRefGetMgr)()) {
+            EngineFn<FnCUnitRefAssign_t>(g_base, kRvaFnCUnitRefAssign)(
+                csMgr, pl, reinterpret_cast<std::uint8_t*>(cam) + kOffUMhCamTargetPlayer);
+        }
+        EngineFn<FnUPlayerAttachCamera_t>(g_base, kRvaFnUPlayerAttachCamera)(pl, cam);
+        g_ally.cam.store(cam, std::memory_order_release);
 
         g_ally.player.store(pl, std::memory_order_release);
         g_ally.state.store(kStateWaitingInit, std::memory_order_release);

@@ -182,8 +182,8 @@ constexpr std::uint8_t kPrologueUWp10Move[15] = {
 constexpr std::uint8_t kPrologueUWp10InsectMove[14] = {
     0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x55, 0x57, 0x41, 0x57
 };
-constexpr std::uint8_t kPrologueSMhNetworkSendPacket[17] = {
-    0x48, 0x83, 0xEC, 0x38, 0x4C, 0x8B, 0xDA, 0x4C, 0x8B, 0xD1, 0x41, 0x81, 0xF8, 0x80, 0x00, 0x00, 0x00
+constexpr std::uint8_t kPrologueSMhNetworkDispatchPacket[17] = {
+    0x40, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xEC, 0x90, 0x04, 0x00, 0x00
 };
 constexpr std::uint8_t kPrologueSPlayerEndStickShell[15] = {
     0x40, 0x55, 0x57, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x8B, 0xEA, 0x48, 0x8B, 0xF9
@@ -206,6 +206,12 @@ constexpr std::uint8_t kPrologueSMhGuiPopup2[14] = {
 constexpr std::uint8_t kPrologueSMhGuiItemToast[16] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x81, 0xEC, 0x80, 0x01, 0x00, 0x00, 0x48, 0x8B, 0xF9
 };
+constexpr std::uint8_t kPrologueSMhGuiOpenStartMenu[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18
+};
+constexpr std::uint8_t kPrologueSMhGuiDisplayPopup[18] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xF0, 0x48, 0x81, 0xEC, 0x10, 0x01, 0x00, 0x00
+};
 constexpr std::uint8_t kPrologueSScreenBlurSetA[17] = {
     0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x33, 0xC0, 0xF3, 0x0F, 0x11, 0x49, 0x30, 0x48, 0x89, 0x41, 0x34
 };
@@ -220,6 +226,9 @@ constexpr std::uint8_t kPrologueSChatAutoShoutout[15] = {
 };
 constexpr std::uint8_t kPrologueSChatShowMessage[18] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0x01, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSChatWideRangeMsg[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20
 };
 constexpr std::uint8_t kPrologueSaveUnlockGuildCardBit[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x20
@@ -388,7 +397,7 @@ InlineHook g_hk_uwp09a_move;
 InlineHook g_hk_uwp09b_move;
 InlineHook g_hk_uwp10_move;
 InlineHook g_hk_uwp10_insect_move;
-InlineHook g_hk_smhnetwork_send_packet;
+InlineHook g_hk_smhnetwork_dispatch_packet;
 InlineHook g_hk_splayer_end_stick_shell;
 InlineHook g_hk_smhpad_rumble_a;
 InlineHook g_hk_smhpad_rumble_b;
@@ -396,11 +405,14 @@ InlineHook g_hk_smhgui_notify;
 InlineHook g_hk_smhgui_popup;
 InlineHook g_hk_smhgui_popup2;
 InlineHook g_hk_smhgui_item_toast;
+InlineHook g_hk_smhgui_open_start_menu;
+InlineHook g_hk_smhgui_display_popup;
 InlineHook g_hk_sscreenblur_set_a;
 InlineHook g_hk_sscreenblur_set_b;
 InlineHook g_hk_sscreenblur_set_c;
 InlineHook g_hk_schat_auto_shoutout;
 InlineHook g_hk_schat_show_message;
+InlineHook g_hk_schat_wide_range_msg;
 InlineHook g_hk_save_unlock_guild_card_bit;
 InlineHook g_hk_save_record_item_found;
 InlineHook g_hk_squest_inc_item_used;
@@ -485,7 +497,7 @@ FnVoidPtr_t               g_orig_uwp09a_move                 = nullptr;
 FnVoidPtr_t               g_orig_uwp09b_move                 = nullptr;
 FnVoidPtr_t               g_orig_uwp10_move                  = nullptr;
 FnVoidPtr_t               g_orig_uwp10_insect_move           = nullptr;
-FnSMhNetworkSendPkt_t     g_orig_smhnetwork_send_packet      = nullptr;
+FnSMhNetworkDispatchPkt_t g_orig_smhnetwork_dispatch_packet  = nullptr;
 FnSPlayerEndStick_t       g_orig_splayer_end_stick_shell     = nullptr;
 FnSMhPadRumbleA_t         g_orig_smhpad_rumble_a             = nullptr;
 FnSMhPadRumbleB_t         g_orig_smhpad_rumble_b             = nullptr;
@@ -493,11 +505,14 @@ FnSMhGuiNotify_t          g_orig_smhgui_notify               = nullptr;
 FnSMhGuiPopup_t           g_orig_smhgui_popup                = nullptr;
 FnSMhGuiPopup2_t          g_orig_smhgui_popup2               = nullptr;
 FnSMhGuiItemToast_t       g_orig_smhgui_item_toast           = nullptr;
+FnSMhGuiOpenStartMenu_t    g_orig_smhgui_open_start_menu     = nullptr;
+FnSMhGuiDisplayPopup_t     g_orig_smhgui_display_popup       = nullptr;
 FnSScreenBlurSetAB_t      g_orig_sscreenblur_set_a           = nullptr;
 FnSScreenBlurSetAB_t      g_orig_sscreenblur_set_b           = nullptr;
 FnSScreenBlurSetC_t       g_orig_sscreenblur_set_c           = nullptr;
 FnSChatAutoShout_t        g_orig_schat_auto_shoutout         = nullptr;
 FnSChatShowMsg_t          g_orig_schat_show_message          = nullptr;
+FnSChatWideRangeMsg_t      g_orig_schat_wide_range_msg       = nullptr;
 FnSaveU32_t                   g_orig_save_unlock_guild_card_bit  = nullptr;
 FnSaveU32_t                   g_orig_save_record_item_found      = nullptr;
 FnVoidPtr_t                   g_orig_yokuryu_warp_on_enter       = nullptr;
@@ -1158,11 +1173,7 @@ void __fastcall Detour_WideRangeHeal(void* ctrl) {
     g_orig_wide_range_heal(ctrl);
     if (!ctrl || g_shutting_down.load(std::memory_order_acquire)) return;
 
-    void* ally   = g_ally.player.load(std::memory_order_acquire);
-    void* caster = CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr);
-    if (!ally || !caster || caster == ally || !IsUnitLive(caster)) return;
-
-    FanOutWideRangeFromHostToAlly(ctrl, caster);
+    FanOutWideRangeFromHostToAlly(CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr));
 }
 
 void __fastcall Detour_UPlayerConsumeItem(void* pl, std::int32_t count) {
@@ -1396,10 +1407,11 @@ void __fastcall Detour_UShellSetBombDetonate(void* shell, std::uint32_t explIdx,
     g_orig_ushell_setbomb_detonate(shell, explIdx, hitKind, hitSource);
 }
 
-std::uint64_t __fastcall Detour_SMhNetworkSendPacket(void* sNet, void* pkt, std::uint32_t session) {
+void __fastcall Detour_SMhNetworkDispatchPacket(void* sNet, void* pkt, std::uint32_t flags,
+                                                std::uint32_t p4, std::uint32_t session) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) return 0ULL;
-    return g_orig_smhnetwork_send_packet(sNet, pkt, session);
+    if (IsInAllyExecContext()) return;
+    g_orig_smhnetwork_dispatch_packet(sNet, pkt, flags, p4, session);
 }
 
 void __fastcall Detour_SPlayerEndStickShell(void* sPl, void* shell, std::uint8_t flag) {
@@ -1444,6 +1456,19 @@ void __fastcall Detour_SMhGuiItemToast(void* sGui, void* p2) {
     g_orig_smhgui_item_toast(sGui, p2);
 }
 
+void __fastcall Detour_SMhGuiOpenStartMenu(void* sGui, void* p2, void* p3, std::uint64_t p4) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return;
+    g_orig_smhgui_open_start_menu(sGui, p2, p3, p4);
+}
+
+void __fastcall Detour_SMhGuiDisplayPopup(void* sGui, const char* msg, float p3, float p4,
+                                        std::uint8_t p5, float p6, float p7) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return;
+    g_orig_smhgui_display_popup(sGui, msg, p3, p4, p5, p6, p7);
+}
+
 void __fastcall Detour_SScreenBlurSetA(void* blur, float p2, std::uint32_t p3) {
     DetourActiveGuard guard;
     if (IsInAllyExecContext()) return;
@@ -1474,6 +1499,12 @@ void __fastcall Detour_SChatShowMessage(void* sChat, const char* msg, float p3,
     DetourActiveGuard guard;
     if (IsInAllyExecContext()) return;
     g_orig_schat_show_message(sChat, msg, p3, p4, p5);
+}
+
+void __fastcall Detour_SChatWideRangeMsg(void* sChat, std::uint32_t msgKind, std::int32_t playerIdx) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return;
+    g_orig_schat_wide_range_msg(sChat, msgKind, playerIdx);
 }
 
 void __fastcall Detour_SaveUnlockGuildCardBit(void* save, std::uint32_t bit) {
@@ -2094,11 +2125,14 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_squest_inc_item_used) && allRestored;
     allRestored = RemoveHook(g_hk_save_record_item_found) && allRestored;
     allRestored = RemoveHook(g_hk_save_unlock_guild_card_bit) && allRestored;
+    allRestored = RemoveHook(g_hk_schat_wide_range_msg) && allRestored;
     allRestored = RemoveHook(g_hk_schat_show_message) && allRestored;
     allRestored = RemoveHook(g_hk_schat_auto_shoutout) && allRestored;
     allRestored = RemoveHook(g_hk_sscreenblur_set_c) && allRestored;
     allRestored = RemoveHook(g_hk_sscreenblur_set_b) && allRestored;
     allRestored = RemoveHook(g_hk_sscreenblur_set_a) && allRestored;
+    allRestored = RemoveHook(g_hk_smhgui_display_popup) && allRestored;
+    allRestored = RemoveHook(g_hk_smhgui_open_start_menu) && allRestored;
     allRestored = RemoveHook(g_hk_smhgui_item_toast) && allRestored;
     allRestored = RemoveHook(g_hk_smhgui_popup2) && allRestored;
     allRestored = RemoveHook(g_hk_smhgui_popup) && allRestored;
@@ -2106,7 +2140,7 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_smhpad_rumble_b) && allRestored;
     allRestored = RemoveHook(g_hk_smhpad_rumble_a) && allRestored;
     allRestored = RemoveHook(g_hk_splayer_end_stick_shell) && allRestored;
-    allRestored = RemoveHook(g_hk_smhnetwork_send_packet) && allRestored;
+    allRestored = RemoveHook(g_hk_smhnetwork_dispatch_packet) && allRestored;
     allRestored = RemoveHook(g_hk_ushell_setbomb_detonate) && allRestored;
     allRestored = RemoveHook(g_hk_save_set_tutorial_bit) && allRestored;
     allRestored = RemoveHook(g_hk_splayer_reg_stick_shell) && allRestored;
@@ -2501,10 +2535,10 @@ bool InstallAllHooks() {
         reinterpret_cast<void**>(&g_orig_ushell_setbomb_detonate));
 
     ok = ok && InstallTrampolineHook(
-        g_arena, g_hk_smhnetwork_send_packet, "sMhNetwork::sendPacket", g_base + kRvaHookSMhNetworkSendPacket,
-        kPrologueSMhNetworkSendPacket, sizeof(kPrologueSMhNetworkSendPacket),
-        reinterpret_cast<void*>(&Detour_SMhNetworkSendPacket),
-        reinterpret_cast<void**>(&g_orig_smhnetwork_send_packet));
+        g_arena, g_hk_smhnetwork_dispatch_packet, "sMhNetwork::dispatchPacket", g_base + kRvaHookSMhNetworkDispatchPacket,
+        kPrologueSMhNetworkDispatchPacket, sizeof(kPrologueSMhNetworkDispatchPacket),
+        reinterpret_cast<void*>(&Detour_SMhNetworkDispatchPacket),
+        reinterpret_cast<void**>(&g_orig_smhnetwork_dispatch_packet));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_splayer_end_stick_shell, "sPlayer::endStickShell", g_base + kRvaHookSPlayerEndStickShell,
@@ -2549,6 +2583,18 @@ bool InstallAllHooks() {
         reinterpret_cast<void**>(&g_orig_smhgui_item_toast));
 
     ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhgui_open_start_menu, "sMhGUI::openStartMenu", g_base + kRvaHookSMhGuiOpenStartMenu,
+        kPrologueSMhGuiOpenStartMenu, sizeof(kPrologueSMhGuiOpenStartMenu),
+        reinterpret_cast<void*>(&Detour_SMhGuiOpenStartMenu),
+        reinterpret_cast<void**>(&g_orig_smhgui_open_start_menu));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhgui_display_popup, "sMhGUI::displayPopup", g_base + kRvaHookSMhGuiDisplayPopup,
+        kPrologueSMhGuiDisplayPopup, sizeof(kPrologueSMhGuiDisplayPopup),
+        reinterpret_cast<void*>(&Detour_SMhGuiDisplayPopup),
+        reinterpret_cast<void**>(&g_orig_smhgui_display_popup));
+
+    ok = ok && InstallTrampolineHook(
         g_arena, g_hk_sscreenblur_set_a, "sScreenBlur::setA", g_base + kRvaHookSScreenBlurSetA,
         kPrologueSScreenBlurSetA, sizeof(kPrologueSScreenBlurSetA),
         reinterpret_cast<void*>(&Detour_SScreenBlurSetA),
@@ -2577,6 +2623,12 @@ bool InstallAllHooks() {
         kPrologueSChatShowMessage, sizeof(kPrologueSChatShowMessage),
         reinterpret_cast<void*>(&Detour_SChatShowMessage),
         reinterpret_cast<void**>(&g_orig_schat_show_message));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_schat_wide_range_msg, "sChat::wideRangeMsg", g_base + kRvaHookSChatWideRangeMsg,
+        kPrologueSChatWideRangeMsg, sizeof(kPrologueSChatWideRangeMsg),
+        reinterpret_cast<void*>(&Detour_SChatWideRangeMsg),
+        reinterpret_cast<void**>(&g_orig_schat_wide_range_msg));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_save_unlock_guild_card_bit, "save::unlockGuildCardBit", g_base + kRvaHookSaveUnlockGuildCardBit,

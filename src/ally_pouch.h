@@ -58,6 +58,19 @@ private:
 
 using AllyPouchContextScope = AllyExecContextScope;
 
+class HostExecContextScope {
+public:
+    HostExecContextScope();
+    ~HostExecContextScope();
+
+    HostExecContextScope(const HostExecContextScope&) = delete;
+    HostExecContextScope& operator=(const HostExecContextScope&) = delete;
+
+private:
+    const int allyExecDepth_;
+    const bool allyMovePouch_;
+};
+
 void SetAllyMovePouchFlag(bool active);
 bool IsInAllyExecContext();
 bool IsInAllyPouchContext();

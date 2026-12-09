@@ -26,7 +26,7 @@ void SyncAllyCombatTargetsFromHost(void* ally, void* mainPl);
 void TickAllyLocalSimHelpers(void* ally);
 void ResetAllyPlMasterSafe(void* ctrl);
 void ResetAllyStateSafe(void* pl);
-void FanOutWideRangeFromHostToAlly(void* hostCtrl, void* hostPl);
+void FanOutWideRangeFromHostToAlly(void* hostPl);
 void DestroyPlMasterWithSTimeGuard(void* ctrl);
 
 bool IsInAllyMove();

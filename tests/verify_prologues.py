@@ -41,7 +41,7 @@ CALLER_TABLES_H = os.path.join(SRC_DIR, "caller_tables.h")
 GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
 
 # (display_name, rva, expected_bytes, hook_kind)
-# hook_kind is "Trampoline" (87 hooks) or "DirectReplace" (15 hooks).
+# hook_kind is "Trampoline" (90 hooks) or "DirectReplace" (15 hooks).
 PROLOGUES = [
     (
         "sPlayer::getMainPlayer",
@@ -374,9 +374,9 @@ PROLOGUES = [
         "Trampoline",
     ),
     (
-        "sMhNetwork::sendPacket",
-        0x1B0E2B0,
-        bytes([0x48, 0x83, 0xEC, 0x38, 0x4C, 0x8B, 0xDA, 0x4C, 0x8B, 0xD1, 0x41, 0x81, 0xF8, 0x80, 0x00, 0x00, 0x00]),
+        "sMhNetwork::dispatchPacket",
+        0x1B0DF00,
+        bytes([0x40, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xEC, 0x90, 0x04, 0x00, 0x00]),
         "Trampoline",
     ),
     (
@@ -422,6 +422,18 @@ PROLOGUES = [
         "Trampoline",
     ),
     (
+        "sMhGUI::openStartMenu",
+        0x1192410,
+        bytes([0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18]),
+        "Trampoline",
+    ),
+    (
+        "sMhGUI::displayPopup",
+        0x1AE33D0,
+        bytes([0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xF0, 0x48, 0x81, 0xEC, 0x10, 0x01, 0x00, 0x00]),
+        "Trampoline",
+    ),
+    (
         "sScreenBlur::setA",
         0x0FCC4C0,
         bytes([0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x33, 0xC0, 0xF3, 0x0F, 0x11, 0x49, 0x30, 0x48, 0x89, 0x41, 0x34]),
@@ -449,6 +461,12 @@ PROLOGUES = [
         "sChat::showMessage",
         0x1A540D0,
         bytes([0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0x01, 0x00, 0x00]),
+        "Trampoline",
+    ),
+    (
+        "sChat::wideRangeMsg",
+        0x1A55880,
+        bytes([0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20]),
         "Trampoline",
     ),
     (
@@ -728,7 +746,6 @@ CALL_TARGETS = [
     ("PlMaster::updateSlingerAimFlags", 0x11A46A0),
     ("PlMaster::toggleAim", 0x11A9580),
     ("PlMaster::dashTurn", 0x11A8750),
-    ("PlMaster::basePostMove", 0x118DBB0),
     ("PlMaster::baseEndFrame", 0x118D4E0),
     ("cPlayerCommandController::update", 0x1230BB0),
     ("cPlayerCommandController::queryMark", 0x122FD50),
@@ -774,25 +791,19 @@ CALL_TARGETS = [
     ("uEnemy::wasCreatedByMe", 0x1CBB480),
     ("PlMaster::getActiveMantle", 0x118F7D0),
     ("PlMaster::slingerPouchSync", 0x11A8980),
-    ("PlMaster::checkFlag11B", 0x1198470),
     ("uPlayer::isMounted", 0x1F5AE50),
     ("uPlayer::isStunned1", 0x1F5ADD0),
     ("uPlayer::isStunned2", 0x1F5AF10),
     ("uPlayer::isBoundOrMounted", 0x1F5ACB0),
     ("uPlayer::canAutoSheathe", 0x20394D0),
-    ("mountEm::getState", 0x1CB67C0),
-    ("mountEm::getType", 0x1CB6400),
     ("uUnit::getCurrentActionFlags", 0x1BFF6F0),
     ("checkActionFlagInList", 0x161A130),
-    ("statusMgr::mountStamMult", 0x11C2950),
     ("statusMgr::slingerCapBonus", 0x11C2670),
-    ("cpStamina::decrease", 0x12FDF30),
     ("cmdCtrl::isAllowedA", 0x1230000),
     ("cmdCtrl::applyBuffered1", 0x1230990),
     ("cmdCtrl::applyBuffered2", 0x12308D0),
     ("cmdCtrl::updateButtonCmd", 0x1233110),
     ("cpHmDamageCheck::reduceStun", 0x121C880),
-    ("cpHmDamageCheck::oobTrigger", 0x121E130),
     ("cUserData::getPouchSize", 0x1355A80),
     ("cUserData::getPouchSlot", 0x13558E0),
     ("cTransPopEm::match", 0x0EF4E40),
@@ -816,8 +827,6 @@ CALL_TARGETS = [
     ("getDefaultBaseHp", 0x19A57A0),
     ("getDefaultBaseStamina", 0x19A57B0),
     ("WideRange::getParam", 0x19A7570),
-    ("sOtomo::getPalicoAt", 0x1B32DC0),
-    ("sOtomo::wideRangeTailraider", 0x1B39220),
     ("sPlayer::markSlotReset", 0x1B40B40),
     ("sQuest::isPreservingStam", 0x1B59C70),
     ("uAiEm::hasInitParent", 0x1BA5480),
@@ -832,10 +841,6 @@ CALL_TARGETS = [
     ("uPlayer::setHpRatio", 0x1F72AD0),
     ("uPlayer::resetWpSubState", 0x1F72E70),
     ("uPlayer::useHealingItem", 0x1F75920),
-    ("uPlayer::reseedCondRng", 0x1F78CB0),
-    ("uOtomo::useItem", 0x200A500),
-    ("uOtomo::getAreaId", 0x200EE00),
-    ("uOtomo::getOwner", 0x200F0D0),
     ("uPlayer::getIndexInSession", 0x2038C30),
     ("uPlayer::refreshQuestMotion", 0x2039730),
     ("uPlayer::refreshAreaFlags", 0x2045E10),
@@ -1204,7 +1209,7 @@ def main() -> int:
         print(f"[FAIL] Unclassified kRva* constants in engine_1523.h: {sorted(unaccounted)}")
         ok = False
 
-    # 1. Cross-check kRvaHook* set vs PROLOGUES (102 hooks)
+    # 1. Cross-check kRvaHook* set vs PROLOGUES (105 hooks)
     prologue_by_rva = {rva: (name, exp, kind) for name, rva, exp, kind in PROLOGUES}
     if len(prologue_by_rva) != len(PROLOGUES):
         print("[FAIL] Duplicate RVA inside PROLOGUES list")
@@ -1217,7 +1222,7 @@ def main() -> int:
         )
         ok = False
 
-    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (205 call targets)
+    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (192 call targets)
     call_rva_set = {rva for _, rva in CALL_TARGETS}
     if len(call_rva_set) != len(CALL_TARGETS):
         print("[FAIL] Duplicate RVA inside CALL_TARGETS list")
@@ -1339,7 +1344,7 @@ def main() -> int:
     else:
         ok = False
 
-    # 5. Verify all 205 call targets have valid non-padding bytes in .text
+    # 5. Verify all 192 call targets have valid non-padding bytes in .text
     bad_calls = 0
     for name, rva in CALL_TARGETS:
         off = (IMAGE_BASE + rva) - TEXT_VA
