@@ -8,8 +8,6 @@
 namespace mhw_ally {
 namespace {
 
-thread_local int  tl_ally_exec_depth   = 0;
-thread_local bool tl_ally_move_pouch   = false;
 
 constexpr std::int32_t kMaxStackPerItem    = 999;
 constexpr std::int32_t kFallbackMaxStack   = 99;
@@ -36,10 +34,8 @@ private:
 
 } // namespace
 
-AllyVirtualPouch g_ally_pouch;
 
 void AllyVirtualPouch::SnapshotFromHost(std::uintptr_t base) {
-    std::uint32_t totalSlots = 0U;
     {
         ExclusiveSrwLockGuard guard(lock_);
         count_ = 0U;
@@ -78,13 +74,11 @@ void AllyVirtualPouch::SnapshotFromHost(std::uintptr_t base) {
             }
         }
 
-        totalSlots = static_cast<std::uint32_t>(count_);
+        slot_count_.store(static_cast<std::uint32_t>(count_), std::memory_order_relaxed);
     }
-    g_ally.pouch_slot_count.store(totalSlots, std::memory_order_relaxed);
 }
 
 void AllyVirtualPouch::LoadCustomItems(const MhwAllyPouchItem* items, std::uint32_t count) {
-    std::uint32_t totalSlots = 0U;
     const std::uint32_t clampedCount = (items != nullptr)
         ? std::min<std::uint32_t>(count, static_cast<std::uint32_t>(kMaxEntries))
         : 0U;
@@ -132,17 +126,16 @@ void AllyVirtualPouch::LoadCustomItems(const MhwAllyPouchItem* items, std::uint3
                 ++count_;
             }
         }
-        totalSlots = static_cast<std::uint32_t>(count_);
+        slot_count_.store(static_cast<std::uint32_t>(count_), std::memory_order_relaxed);
     }
-    g_ally.pouch_slot_count.store(totalSlots, std::memory_order_relaxed);
 }
 
 void AllyVirtualPouch::Clear() {
     {
         ExclusiveSrwLockGuard guard(lock_);
         count_ = 0U;
+        slot_count_.store(0U, std::memory_order_relaxed);
     }
-    g_ally.pouch_slot_count.store(0U, std::memory_order_relaxed);
 }
 
 std::uint32_t AllyVirtualPouch::GetCount(std::uint32_t itemId) const {
@@ -185,7 +178,6 @@ std::int32_t AllyVirtualPouch::Modify(std::uint32_t itemId, std::int32_t delta, 
 
     std::int32_t  applied    = 0;
     std::uint32_t status     = 1U;
-    std::uint32_t totalSlots = 0U;
 
     {
         ExclusiveSrwLockGuard guard(lock_);
@@ -238,12 +230,10 @@ std::int32_t AllyVirtualPouch::Modify(std::uint32_t itemId, std::int32_t delta, 
             }
         }
 
-        totalSlots = static_cast<std::uint32_t>(count_);
+        slot_count_.store(static_cast<std::uint32_t>(count_), std::memory_order_relaxed);
     }
-
-    g_ally.pouch_slot_count.store(totalSlots, std::memory_order_relaxed);
     if (applied < 0) {
-        g_ally.pouch_consumes.fetch_add(1, std::memory_order_relaxed);
+        consume_count_.fetch_add(1, std::memory_order_relaxed);
     }
     if (outStatus) {
         *outStatus = status;
@@ -294,7 +284,6 @@ std::int32_t AllyVirtualPouch::CraftByRecipe(std::uint32_t recipeIdx, std::int32
         : std::min<std::int32_t>(count, kMaxStackPerItem);
 
     std::int32_t  crafted    = 0;
-    std::uint32_t totalSlots = 0U;
 
     {
         ExclusiveSrwLockGuard guard(lock_);
@@ -391,12 +380,7 @@ std::int32_t AllyVirtualPouch::CraftByRecipe(std::uint32_t recipeIdx, std::int32
             ++crafted;
         }
 
-        totalSlots = static_cast<std::uint32_t>(count_);
-    }
-
-    g_ally.pouch_slot_count.store(totalSlots, std::memory_order_relaxed);
-    if (crafted > 0) {
-        g_ally.craft_syncs.fetch_add(static_cast<std::uint64_t>(crafted), std::memory_order_relaxed);
+        slot_count_.store(static_cast<std::uint32_t>(count_), std::memory_order_relaxed);
     }
     return crafted;
 }
@@ -437,41 +421,6 @@ std::int32_t AllyVirtualPouch::CraftByResultItem(std::uint32_t resultItemId, std
 std::uint32_t AllyVirtualPouch::EntryCount() const {
     SharedSrwLockGuard guard(lock_);
     return static_cast<std::uint32_t>(count_);
-}
-
-AllyExecContextScope::AllyExecContextScope(bool active) : active_(active) {
-    if (active_) {
-        ++tl_ally_exec_depth;
-    }
-}
-
-AllyExecContextScope::~AllyExecContextScope() {
-    if (active_ && tl_ally_exec_depth > 0) {
-        --tl_ally_exec_depth;
-    }
-}
-
-HostExecContextScope::HostExecContextScope()
-    : allyExecDepth_(tl_ally_exec_depth), allyMovePouch_(tl_ally_move_pouch) {
-    tl_ally_exec_depth = 0;
-    tl_ally_move_pouch = false;
-}
-
-HostExecContextScope::~HostExecContextScope() {
-    tl_ally_exec_depth = allyExecDepth_;
-    tl_ally_move_pouch = allyMovePouch_;
-}
-
-void SetAllyMovePouchFlag(bool active) {
-    tl_ally_move_pouch = active;
-}
-
-bool IsInAllyExecContext() {
-    return tl_ally_exec_depth > 0 || tl_ally_move_pouch;
-}
-
-bool IsInAllyPouchContext() {
-    return IsInAllyExecContext();
 }
 
 } // namespace mhw_ally

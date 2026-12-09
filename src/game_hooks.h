@@ -9,7 +9,6 @@ namespace mhw_ally {
 void  WaitForGameCodeReady();
 bool  InstallAllHooks();
 void  UninstallAllHooks();
-void  ReleaseShadowControlSave();
 void* GetHostMainPlayer(void* sPl);
 bool  IsHostMainPlayer(void* sPl, const void* pl);
 bool  IsUMhCameraDti(void* cam);

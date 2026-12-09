@@ -20,33 +20,6 @@ namespace {
 std::atomic<void*>               g_orig_plmaster_dtor{nullptr};
 std::atomic<FnRequestItem_t>     g_orig_request_item{nullptr};
 std::atomic<FnRequestGesture_t>  g_orig_request_gesture{nullptr};
-thread_local int   tl_stime_suppress  = 0;
-thread_local bool  tl_in_ally_move    = false;
-thread_local bool  tl_use_virtual_cam = false;
-thread_local float tl_virtual_cam_yaw = 0.0f;
-
-// Main-thread per-frame cached input used by late move and scene interaction.
-// and monotonic observation sequence / sim time.
-AllyFrameInput g_last_frame_input{};
-std::uint64_t  g_obs_frame_seq    = 0ULL;
-float          g_obs_sim_time_sec = 0.0f;
-
-struct VirtualCamScope {
-    bool  prev_use;
-    float prev_yaw;
-    VirtualCamScope(bool use, float yaw)
-        : prev_use(tl_use_virtual_cam), prev_yaw(tl_virtual_cam_yaw) {
-        tl_use_virtual_cam = use;
-        tl_virtual_cam_yaw = yaw;
-    }
-    ~VirtualCamScope() {
-        tl_use_virtual_cam = prev_use;
-        tl_virtual_cam_yaw = prev_yaw;
-    }
-    VirtualCamScope(const VirtualCamScope&) = delete;
-    VirtualCamScope& operator=(const VirtualCamScope&) = delete;
-};
-
 void InvokeOrigRequestItem(void* ctrl, std::uint32_t itemId) {
     if (!ctrl || itemId == 0U) return;
     FnRequestItem_t fn = g_orig_request_item.load(std::memory_order_acquire);
@@ -65,15 +38,8 @@ void InvokeOrigRequestGesture(void* pl, std::uint32_t gestureId, std::uint8_t su
     fn(pl, gestureId, subFlag);
 }
 
-struct STimeSuppressGuard {
-    STimeSuppressGuard() { ++tl_stime_suppress; }
-    ~STimeSuppressGuard() { --tl_stime_suppress; }
-    STimeSuppressGuard(const STimeSuppressGuard&) = delete;
-    STimeSuppressGuard& operator=(const STimeSuppressGuard&) = delete;
-};
-
-void ResetAllyMashGacha(void* ctrl) {
-    g_ally.virtual_pad = {};
+void ResetAllyMashGacha(LocalPlayerContext& ctx, void* ctrl) {
+    ctx.input.virtual_pad = {};
     RefAt<std::uint8_t>(ctrl, 0x4B10U) = 0U;
     RefAt<std::uint8_t>(ctrl, 0x4B11U) = 0U;
     RefAt<float>(ctrl, 0x4B18U) = 0.0f;
@@ -83,8 +49,8 @@ void ResetAllyMashGacha(void* ctrl) {
         reinterpret_cast<std::uint8_t*>(ctrl) + 0x4B30U);
 }
 
-void UpdateAllyVirtualPad(const AllyFrameInput& in) {
-    auto& pad = g_ally.virtual_pad;
+void UpdateAllyVirtualPad(LocalPlayerContext& ctx, const AllyFrameInput& in) {
+    auto& pad = ctx.input.virtual_pad;
     pad.trig_vpad_bits = in.vpad_bits & ~pad.cur_vpad_bits;
     pad.cur_vpad_bits = in.vpad_bits;
     pad.lx = in.lx;
@@ -97,7 +63,7 @@ void UpdateAllyVirtualPad(const AllyFrameInput& in) {
     }
 }
 
-void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
+void ReviveAllyInPlace(LocalPlayerContext& ctx, void* ctrl, void* ally, void* mainPl) {
     if (!ctrl || !ally || !IsUnitLive(ally)) return;
 
     if (void* dmgCheck = CRefAt<void*>(ally, kOffUPlayerDmgCheck)) {
@@ -105,7 +71,7 @@ void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
         RefAt<std::int32_t>(dmgCheck, 0x68U) = 0;
         RefAt<std::int32_t>(dmgCheck, 0x6CU) = 0;
     }
-    g_ally.prev_dmg_react_id = 0;
+    ctx.identity.prev_dmg_react_id = 0;
 
     if (void* statusMgr = CRefAt<void*>(ally, 0x7D20U)) {
         EngineFn<FnStatusMgrClearU8_t>(g_base, kRvaFnStatusMgrClearAilments)(statusMgr, 0U);
@@ -138,10 +104,10 @@ void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
     RefAt<std::int32_t>(ctrl, 0x1388U)  = 0;
     RefAt<std::uint8_t>(ctrl, 0x138CU)  = 0U;
     RefAt<std::int32_t>(ctrl, 0x4C84U)  = 0;
-    ResetAllyMashGacha(ctrl);
-    g_ally.pending_mirror_item_id = 0U;
-    g_ally.pending_mirror_item_shortcut = 0U;
-    g_ally.pending_mirror_item_frames = 0;
+    ResetAllyMashGacha(ctx, ctrl);
+    ctx.policy.pending_mirror_item_id = 0U;
+    ctx.policy.pending_mirror_item_shortcut = 0U;
+    ctx.policy.pending_mirror_item_frames = 0;
 
     void* actCtrl = reinterpret_cast<std::uint8_t*>(ally) + kOffUPlayerActionCtrl;
     RefAt<std::uint8_t>(ally, kOffUPlayerActionEnabled) = 1;
@@ -151,9 +117,9 @@ void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
         reinterpret_cast<std::uint8_t*>(ctrl) + 0xA00U, actCtrl);
 
     if (mainPl && mainPl != ally && IsUnitLive(mainPl)) {
-        const bool mirror = IsEffectiveMirrorMode();
-        const float ox = mirror ? g_cfg.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
-        const float oz = mirror ? g_cfg.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
+        const bool mirror = IsEffectiveMirrorMode(ctx);
+        const float ox = mirror ? ctx.policy.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
+        const float oz = mirror ? ctx.policy.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
         const float pos[3] = {
             CRefAt<float>(mainPl, kOffUPlayerPos + 0) + ox,
             CRefAt<float>(mainPl, kOffUPlayerPos + 4),
@@ -162,12 +128,12 @@ void ReviveAllyInPlace(void* ctrl, void* ally, void* mainPl) {
         const float* quat = &CRefAt<float>(mainPl, kOffUPlayerQuat);
         EngineFn<FnSPlayerSetPosRot_t>(g_base, kRvaFnSPlayerSetPosRot)(ally, pos, quat);
         if (mirror) {
-            SyncAllyCombatTargetsFromHost(ally, mainPl);
+            SyncAllyCombatTargetsFromHost(ctx, ally, mainPl);
         }
     }
 
-    g_ally.dead_elapsed_sec = 0.0f;
-    const std::uint64_t revN = g_ally.revive_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    ctx.identity.dead_elapsed_sec = 0.0f;
+    const std::uint64_t revN = ctx.telemetry.revive_count.fetch_add(1, std::memory_order_relaxed) + 1;
     Logf("[ALLY] Auto-revived ally after fainting (revives=%llu, hp=%.0f).",
          static_cast<unsigned long long>(revN), maxHp);
 }
@@ -782,7 +748,7 @@ bool RaycastUnitGroup22Hurtboxes(void* ally,
     }
 }
 
-void SynthesizeAllyAimFromInput(void* ally, const AllyFrameInput& in,
+void SynthesizeAllyAimFromInput(LocalPlayerContext& ctx, void* ally, const AllyFrameInput& in,
                                 const MhwAllyControlProfile* ctrlProf) {
     if (!ally) return;
     const float px = CRefAt<float>(ally, kOffUPlayerPos + 0U);
@@ -897,7 +863,7 @@ void SynthesizeAllyAimFromInput(void* ally, const AllyFrameInput& in,
     bool raycastSucceeded = false;
     if (!hasExplicitReticle &&
         in.use_engine_aim_raycast &&
-        g_cfg.enable_engine_aim_raycast.load(std::memory_order_relaxed)) {
+        ctx.policy.enable_engine_aim_raycast.load(std::memory_order_relaxed)) {
         void* aimRay = reinterpret_cast<std::uint8_t*>(ally) + kOffUPlayerAimRay;
         float maxRange = 4000.0f;
         if (void* pPlParam = ReadGlobalPtr(g_base, kRvaGlobalPlParam)) {
@@ -978,7 +944,7 @@ void SynthesizeAllyAimFromInput(void* ally, const AllyFrameInput& in,
                 EngineFn<FnCUnitRefAssign_t>(g_base, kRvaFnCUnitRefAssign)(csMgr, aimRayHitUnit, targetSlot);
             }
             RefAt<std::int32_t>(ally, kOffUPlayerAimTargetIdx) = CRefAt<std::int32_t>(aimRay, 0x148U);
-            g_ally.aim_raycasts.fetch_add(1, std::memory_order_relaxed);
+            ctx.telemetry.aim_raycasts.fetch_add(1, std::memory_order_relaxed);
         }
 
         // Exact UnitGroup 0x22 cpObjCollision hurtbox raycast (mirrors 0x14203D000 refinement;
@@ -1050,12 +1016,12 @@ void SynthesizeAllyAimFromInput(void* ally, const AllyFrameInput& in,
     RefAt<std::uint8_t>(ally, 0x7D60U) = 0U;
 }
 
-void ResetAllyReplayTransientState(void* ctrl, void* ally, void* cmdCtrl) {
+void ResetAllyReplayTransientState(LocalPlayerContext& ctx, void* ctrl, void* ally, void* cmdCtrl) {
     if (!ctrl || !ally || !cmdCtrl || !IsUnitLive(ally)) {
         return;
     }
 
-    ResetAllyInteractQuotas();
+    ResetAllyInteractQuotas(ctx);
 
     // Clear lingering gesture, auto-sheathe item/gesture queue, and toggle latches.
     RefAt<std::int32_t>(ally, kOffUPlayerGestureId)      = -1;
@@ -1087,7 +1053,7 @@ void ResetAllyReplayTransientState(void* ctrl, void* ally, void* cmdCtrl) {
         std::memset(reinterpret_cast<std::uint8_t*>(cmdCtrl) + baseOff, 0, 20U);
     }
 
-    ResetAllyMashGacha(ctrl);
+    ResetAllyMashGacha(ctx, ctrl);
 
     // Reset active weapon charge timers so loop restarts don't inherit mid-charge state.
     if (void* wp = CRefAt<void*>(ally, kOffUPlayerCurWeapon); wp && IsUnitLive(wp)) {
@@ -1107,14 +1073,14 @@ void ResetAllyReplayTransientState(void* ctrl, void* ally, void* cmdCtrl) {
         }
     }
 
-    if (HasLiveAllyCamera()) {
+    if (HasLiveAllyCamera(ctx)) {
         void* camActCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlActCtrl;
         const ActionInfoPod camDefaultAct{0, 0};
         EngineFn<FnActionCtrlDoAction_t>(g_base, kRvaFnActionCtrlDoAction)(camActCtrl, &camDefaultAct);
         std::memset(
             reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
             0, 0x28U);
-        if (void* allyCam = g_ally.cam.load(std::memory_order_acquire); allyCam && IsUnitLive(allyCam)) {
+        if (void* allyCam = ctx.identity.cam.load(std::memory_order_acquire); allyCam && IsUnitLive(allyCam)) {
             RefAt<float>(allyCam, 0xA78U) = 0.0f;
             RefAt<float>(allyCam, 0xA7CU) = 0.0f;
             RefAt<float>(allyCam, 0xA90U) = 0.0f;
@@ -1128,8 +1094,8 @@ void InvokeObjUpdateVft5(void* obj) {
     reinterpret_cast<FnVoidPtr_t>(vft[5])(obj);
 }
 
-void UpdateAllyMashGacha(void* ctrl, void* ally) {
-    AllyExecContextScope execScope(true);
+void UpdateAllyMashGacha(LocalPlayerContext& ctx, void* ctrl, void* ally) {
+    SimContextScope execScope(&ctx);
     auto* ctrlBytes = reinterpret_cast<std::uint8_t*>(ctrl);
 
     RefAt<std::uint8_t>(ctrl, 0x4B11U) = 0U;
@@ -1144,7 +1110,7 @@ void UpdateAllyMashGacha(void* ctrl, void* ally) {
             const float reduce = CRefAt<float>(plParam, isStun1 ? 0x2714U : 0x2760U);
             void* dmgCheck = CRefAt<void*>(ally, kOffUPlayerDmgCheck);
             EngineFn<FnStaminaDecrease_t>(g_base, kRvaFnDmgCheckReduceStun)(dmgCheck, reduce);
-            g_ally.mash_pulses.fetch_add(1, std::memory_order_relaxed);
+            ctx.telemetry.mash_pulses.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -1155,7 +1121,7 @@ void UpdateAllyMashGacha(void* ctrl, void* ally) {
         RefAt<std::uint8_t>(ctrl, 0x4B39U) = 1U;
         InvokeObjUpdateVft5(ctrlBytes + 0x4B30U);
         if (CRefAt<std::uint8_t>(ctrl, 0x4B38U) != 0U) {
-            g_ally.mash_pulses.fetch_add(1, std::memory_order_relaxed);
+            ctx.telemetry.mash_pulses.fetch_add(1, std::memory_order_relaxed);
         }
     }
 }
@@ -1224,17 +1190,18 @@ private:
     std::uint32_t padRawChord_ = 0U;
 };
 
-void RunAllyCmdCtrlUpdate(void* cmdCtrl, const AllyFrameInput& in, bool hasLiveCam) {
+void FeedAllyCommandControllerInput(LocalPlayerContext& ctx, void* cmdCtrl, const AllyFrameInput& in, bool hasLiveCam) {
     const auto update = EngineFn<FnCmdCtrlUpdate_t>(g_base, kRvaFnCmdCtrlUpdate);
     if (in.is_mirror) {
         update(cmdCtrl);
         return;
     }
 
-    AllyExecContextScope execScope(true);
+    SimContextScope execScope(&ctx);
     AllyCmdCtrlHostScope cmdHostScope;
-    VirtualCamScope vcamScope(
-        in.cam_rel != 0U && in.has_virtual_cam && (HasExternalInputProvider() || !hasLiveCam),
+    VirtualCamSimScope vcamScope(
+        in.cam_rel != 0U && in.has_virtual_cam && !in.use_host_aim &&
+        ((ctx.identity.slot_id == kPrimaryAllySlotId && HasExternalInputProvider()) || !hasLiveCam),
         in.virtual_cam_yaw);
     update(cmdCtrl);
 }
@@ -1257,7 +1224,7 @@ private:
     const float mountStamHud_;
 };
 
-void InvokeAllyNativeToggleAim(void* ctrl, void* ally, const MhwAllyControlProfile* ctrlProf) {
+void InvokeAllyNativeToggleAim(LocalPlayerContext& ctx, void* ctrl, void* ally, const MhwAllyControlProfile* ctrlProf) {
     if (ctrlProf) {
         const std::int32_t wpType = EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType)(ally);
         const bool isRanged = wpType >= 11 && wpType <= 13;
@@ -1269,16 +1236,16 @@ void InvokeAllyNativeToggleAim(void* ctrl, void* ally, const MhwAllyControlProfi
         }
     }
 
-    AllyExecContextScope execScope(true);
+    SimContextScope execScope(&ctx);
     // Keep the Ally's aim latch independent of host menus.
     AllyHostMenuBlockScope menuBlockScope(true);
     EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterToggleAim)(ctrl);
 }
 
-void InvokeAllySlingerAimFlags(void* ctrl) {
-    if (!HasLiveAllyCamera()) return;
+void InvokeAllySlingerAimFlags(LocalPlayerContext& ctx, void* ctrl) {
+    if (!HasLiveAllyCamera(ctx)) return;
 
-    AllyExecContextScope execScope(true);
+    SimContextScope execScope(&ctx);
     void* const gui = ReadGlobalPtr(g_base, kRvaGlobalSMhGui);
     const std::uint8_t reticleFlag = gui ? CRefAt<std::uint8_t>(gui, kOffSMhGuiSlingerReticleFlag) : std::uint8_t{0};
     EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterUpdateSlingerAimFlags)(ctrl);
@@ -1287,7 +1254,7 @@ void InvokeAllySlingerAimFlags(void* ctrl) {
     }
 }
 
-void DeliverLocalWideRange(void* caster, void* target) {
+void DeliverLocalWideRange(LocalPlayerContext& ctx, void* caster, void* target) {
     const std::uint32_t itemId = CRefAt<std::uint32_t>(caster, 0x7C48U);
     if (itemId == 0U) return;
 
@@ -1314,20 +1281,20 @@ void DeliverLocalWideRange(void* caster, void* target) {
         g_base, kRvaFnUPlayerGetIndexInSession)(caster, 0x80U);
     EngineFn<FnUPlayerUseHealingItem_t>(g_base, kRvaFnUPlayerUseHealingItem)(
         target, itemId, std::max(casterIdx, 0), mult, nullptr);
-    g_ally.wide_range_heals.fetch_add(1, std::memory_order_relaxed);
+    ctx.telemetry.wide_range_heals.fetch_add(1, std::memory_order_relaxed);
 }
 
-void PublishAllyTelemetry(void* ctrl, void* ally, void* mainPl, void* mainCtrl,
+void PublishAllyTelemetry(LocalPlayerContext& ctx, void* ctrl, void* ally, void* mainPl, void* mainCtrl,
                           void* cmdCtrl, std::uint64_t vpadBits, float lx, float ly,
                           std::uint8_t camRel, int32_t mode) {
-    const std::uint64_t tickNum = g_ally.ally_ticks.fetch_add(1, std::memory_order_relaxed) + 1;
+    const std::uint64_t tickNum = ctx.telemetry.ally_ticks.fetch_add(1, std::memory_order_relaxed) + 1;
     const int32_t aSet = CRefAt<int32_t>(ally, kOffUPlayerActionSet);
     const int32_t aId  = CRefAt<int32_t>(ally, kOffUPlayerActionId);
-    g_ally.last_action_set.store(aSet, std::memory_order_relaxed);
-    g_ally.last_action_id.store(aId, std::memory_order_relaxed);
+    ctx.telemetry.last_action_set.store(aSet, std::memory_order_relaxed);
+    ctx.telemetry.last_action_id.store(aId, std::memory_order_relaxed);
 
     const bool hasInput = (vpadBits != 0) || (std::fabs(lx) > 0.1f) || (std::fabs(ly) > 0.1f);
-    if (hasInput && !g_ally.logged_input_diag.exchange(true, std::memory_order_acq_rel)) {
+    if (hasInput && !ctx.telemetry.logged_input_diag.exchange(true, std::memory_order_acq_rel)) {
         const int32_t hSet = mainPl ? CRefAt<int32_t>(mainPl, kOffUPlayerActionSet) : -99;
         const int32_t hId  = mainPl ? CRefAt<int32_t>(mainPl, kOffUPlayerActionId) : -99;
         void* mainCmd  = mainCtrl ? (reinterpret_cast<std::uint8_t*>(mainCtrl) + kOffPlMasterCmdCtrl) : nullptr;
@@ -1357,37 +1324,37 @@ void PublishAllyTelemetry(void* ctrl, void* ally, void* mainPl, void* mainCtrl,
              aSet, aId, static_cast<unsigned>(aStk), aCmd0, aCmd3, aCmd4,
              hSet, hId, static_cast<unsigned>(hStk), hCmd0, hCmd3, hCmd4);
         Logf("[DIAG-IN2] postTicks=%llu transTicks=%llu blk=(%u,%u,%u) st661=%u e44c=%u tr10=(%p pl=%p cmd=%p expectCmd=%p) dir=(%.2f,%.2f)",
-             static_cast<unsigned long long>(g_ally.post_ticks.load(std::memory_order_relaxed)),
-             static_cast<unsigned long long>(g_ally.trans_ticks.load(std::memory_order_relaxed)),
+             static_cast<unsigned long long>(ctx.telemetry.post_ticks.load(std::memory_order_relaxed)),
+             static_cast<unsigned long long>(ctx.telemetry.trans_ticks.load(std::memory_order_relaxed)),
              bA4, bA5, bA6, b661, bE44C, tr10, tr10Pl, tr10Cmd, cmdCtrl,
              CRefAt<float>(ally, 0x1510U), CRefAt<float>(ally, 0x1518U));
     }
 
-    g_ally.last_hitstop_state.store(CRefAt<int32_t>(ally, kOffUPlayerHitstopState), std::memory_order_relaxed);
-    g_ally.last_pos_x.store(CRefAt<float>(ally, kOffUPlayerPos + 0), std::memory_order_relaxed);
-    g_ally.last_pos_y.store(CRefAt<float>(ally, kOffUPlayerPos + 4), std::memory_order_relaxed);
-    g_ally.last_pos_z.store(CRefAt<float>(ally, kOffUPlayerPos + 8), std::memory_order_relaxed);
-    g_ally.last_vpad_bits.store(vpadBits, std::memory_order_relaxed);
-    g_ally.last_vpad_lx.store(lx, std::memory_order_relaxed);
-    g_ally.last_vpad_ly.store(ly, std::memory_order_relaxed);
+    ctx.telemetry.last_hitstop_state.store(CRefAt<int32_t>(ally, kOffUPlayerHitstopState), std::memory_order_relaxed);
+    ctx.telemetry.last_pos_x.store(CRefAt<float>(ally, kOffUPlayerPos + 0), std::memory_order_relaxed);
+    ctx.telemetry.last_pos_y.store(CRefAt<float>(ally, kOffUPlayerPos + 4), std::memory_order_relaxed);
+    ctx.telemetry.last_pos_z.store(CRefAt<float>(ally, kOffUPlayerPos + 8), std::memory_order_relaxed);
+    ctx.telemetry.last_vpad_bits.store(vpadBits, std::memory_order_relaxed);
+    ctx.telemetry.last_vpad_lx.store(lx, std::memory_order_relaxed);
+    ctx.telemetry.last_vpad_ly.store(ly, std::memory_order_relaxed);
     if (void* hpMgr = CRefAt<void*>(ally, kOffUPlayerHealthMgr)) {
-        g_ally.last_max_hp.store(CRefAt<float>(hpMgr, 0x60U), std::memory_order_relaxed);
-        g_ally.last_hp.store(CRefAt<float>(hpMgr, 0x64U), std::memory_order_relaxed);
+        ctx.telemetry.last_max_hp.store(CRefAt<float>(hpMgr, 0x60U), std::memory_order_relaxed);
+        ctx.telemetry.last_hp.store(CRefAt<float>(hpMgr, 0x64U), std::memory_order_relaxed);
     }
-    g_ally.last_flags_8938.store(CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags0), std::memory_order_relaxed);
-    g_ally.last_flags_893c.store(CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags1), std::memory_order_relaxed);
+    ctx.telemetry.last_flags_8938.store(CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags0), std::memory_order_relaxed);
+    ctx.telemetry.last_flags_893c.store(CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags1), std::memory_order_relaxed);
     {
         const auto* slHolder = reinterpret_cast<const std::uint8_t*>(ally) + kOffUPlayerSlingerHolder;
         const std::uint32_t slId = CRefAt<std::uint32_t>(slHolder, 0x3F8U);
         const std::uint32_t slCnt = (slId < 0x1EU)
             ? CRefAt<std::uint32_t>(slHolder, 0x10U + static_cast<std::size_t>(slId) * 0x18U)
             : 0U;
-        g_ally.last_slinger_id.store(slId, std::memory_order_relaxed);
-        g_ally.last_slinger_cnt.store(slCnt, std::memory_order_relaxed);
+        ctx.telemetry.last_slinger_id.store(slId, std::memory_order_relaxed);
+        ctx.telemetry.last_slinger_cnt.store(slCnt, std::memory_order_relaxed);
     }
 }
 
-void SyncAllyIndependentCombatState(void* ally) {
+void SyncAllyIndependentCombatState(LocalPlayerContext& ctx, void* ally) {
     // P0.4: Derive Ally's combat aggro independently from uEnemy::mCombatManager (0x12298)
     // and uAiEm::getTarget (0x141BAE000), dispatching synthesized msg 0x16 directly to ally.
     if (!ally || !IsUnitLive(ally)) return;
@@ -1482,7 +1449,7 @@ void SyncAllyIndependentCombatState(void* ally) {
                 m.ai_em_2 = ai;
                 m.state   = 1; // Engaged
                 InvokeOrigUPlayerOnMessage(ally, &m);
-                g_ally.independent_aggro_syncs.fetch_add(1, std::memory_order_relaxed);
+                ctx.telemetry.independent_aggro_syncs.fetch_add(1, std::memory_order_relaxed);
             }
         }
     }
@@ -1497,14 +1464,14 @@ void SyncAllyIndependentCombatState(void* ally) {
             m.ai_em_2 = ai;
             m.state   = 4; // Disengaged -> marks removeStage = 1
             InvokeOrigUPlayerOnMessage(ally, &m);
-            g_ally.independent_aggro_syncs.fetch_add(1, std::memory_order_relaxed);
+            ctx.telemetry.independent_aggro_syncs.fetch_add(1, std::memory_order_relaxed);
         }
     }
 }
 
 // ---- P1.4 SEH-Guarded POD-Only Observation Capture Helpers (zero C++ dtors inside __try) ----
 
-bool SafeCaptureSelfObsImpl(void* ally, void* ctrl, MhwAllySelfObs* outSelf) {
+bool SafeCaptureSelfObsImpl(LocalPlayerContext& ctx, void* ally, void* ctrl, MhwAllySelfObs* outSelf) {
     if (!ally || !outSelf) return false;
     __try {
         std::memset(outSelf, 0, sizeof(*outSelf));
@@ -1655,7 +1622,7 @@ bool SafeCaptureSelfObsImpl(void* ally, void* ctrl, MhwAllySelfObs* outSelf) {
         if (((outSelf->specialFlags1 >> 3) & 1U) != 0U) {
             flags |= MHW_ALLY_SELF_FLAG_AIMING;
         }
-        outSelf->lastInteractKind = g_ally.last_interact_kind.load(std::memory_order_relaxed);
+        outSelf->lastInteractKind = ctx.telemetry.last_interact_kind.load(std::memory_order_relaxed);
         outSelf->flags            = flags;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1811,24 +1778,24 @@ bool SafeCaptureMonstersObsImpl(void* ally, MhwAllyMonsterObs* outArr, std::uint
     }
 }
 
-void PublishFullAllyObservation(void* ally, void* ctrl, float dt) {
-    ++g_obs_frame_seq;
-    g_obs_sim_time_sec += std::clamp(dt, 0.0f, 0.1f);
+void PublishFullAllyObservation(LocalPlayerContext& ctx, void* ally, void* ctrl, float dt) {
+    ++ctx.obs.frame_seq;
+    ctx.obs.sim_time_sec += std::clamp(dt, 0.0f, 0.1f);
 
     MhwAllyObservation obs{};
     obs.structSize  = static_cast<std::uint32_t>(sizeof(obs));
-    obs.frameSeq    = g_obs_frame_seq;
-    obs.simTimeSec  = g_obs_sim_time_sec;
+    obs.frameSeq    = ctx.obs.frame_seq;
+    obs.simTimeSec  = ctx.obs.sim_time_sec;
     obs.dtSec       = dt;
     obs.areaId      = GetCurrentAreaId(g_base);
-    obs.controlMode = static_cast<std::uint32_t>(g_cfg.mode.load(std::memory_order_relaxed));
+    obs.controlMode = static_cast<std::uint32_t>(ctx.policy.mode.load(std::memory_order_relaxed));
 
-    if (!SafeCaptureSelfObsImpl(ally, ctrl, &obs.self)) {
+    if (!SafeCaptureSelfObsImpl(ctx, ally, ctrl, &obs.self)) {
         return;
     }
     SafeCaptureMonstersObsImpl(ally, obs.monsters, &obs.monsterCount);
     obs.valid = 1U;
-    PublishAllyObservation(obs);
+    ctx.obs.PublishObservation(obs);
 }
 
 } // namespace
@@ -1882,7 +1849,7 @@ void SyncAllyHurtbox(void* ally, bool enable) {
     }
 }
 
-void SyncAllySlingerFromHost(void* ally, void* mainPl) {
+void SyncAllySlingerFromHost(LocalPlayerContext& ctx, void* ally, void* mainPl) {
     if (!ally || !mainPl || !IsUnitLive(ally) || !IsUnitLive(mainPl)) return;
     if (CRefAt<char>(ally, kOffUPlayerIsHubMode) != 0) return;
     if (!CRefAt<void*>(ally, kOffUPlayerSlingerEquip)) return;
@@ -1899,25 +1866,25 @@ void SyncAllySlingerFromHost(void* ally, void* mainPl) {
         ? CRefAt<std::uint32_t>(allyHolder, 0x10U + static_cast<std::size_t>(allyId) * 0x18U)
         : 0U;
 
-    const bool hostTypeChanged = (g_ally.prev_host_slinger_id == 0xFFFFFFFFU)
-                              || (mainId != g_ally.prev_host_slinger_id);
-    g_ally.prev_host_slinger_id  = mainId;
-    g_ally.prev_host_slinger_cnt = mainCnt;
+    const bool hostTypeChanged = (ctx.policy.prev_host_slinger_id == 0xFFFFFFFFU)
+                              || (mainId != ctx.policy.prev_host_slinger_id);
+    ctx.policy.prev_host_slinger_id  = mainId;
+    ctx.policy.prev_host_slinger_cnt = mainCnt;
 
-    if (g_cfg.enable_scene_interact.load(std::memory_order_relaxed)) {
+    if (ctx.policy.enable_scene_interact.load(std::memory_order_relaxed)) {
         // Never overwrite while Ally is mid gather/pickup animation (cButtonMessage slot 1 active).
         if (CRefAt<std::int32_t>(ally, kOffUPlayerBtnMsg + kOffCBtnMsgSlot1State) == 2) {
             return;
         }
-        if (g_ally.ally_has_picked_slinger) {
+        if (ctx.interact.has_picked_slinger) {
             if (allyId >= 0x1EU || allyCnt == 0U || hostTypeChanged) {
-                g_ally.ally_has_picked_slinger = false;
+                ctx.interact.has_picked_slinger = false;
             } else {
                 return; // Keep ally's independently picked pod until ally depletes it or host switches pod type.
             }
         }
     } else {
-        g_ally.ally_has_picked_slinger = false;
+        ctx.interact.has_picked_slinger = false;
     }
 
     // Mirror backup/stashed slinger slot (+0x474 id, +0x478 count, +0x47C equipType) so stashing field
@@ -1959,20 +1926,20 @@ void SyncAllySlingerFromHost(void* ally, void* mainPl) {
     const std::uint32_t newCnt = (newId < 0x1EU)
         ? CRefAt<std::uint32_t>(allyHolder, 0x10U + static_cast<std::size_t>(newId) * 0x18U)
         : 0U;
-    g_ally.last_slinger_id.store(newId, std::memory_order_relaxed);
-    g_ally.last_slinger_cnt.store(newCnt, std::memory_order_relaxed);
+    ctx.telemetry.last_slinger_id.store(newId, std::memory_order_relaxed);
+    ctx.telemetry.last_slinger_cnt.store(newCnt, std::memory_order_relaxed);
 }
 
-void SyncAllyAimFromHost(void* ally, const void* mainPl, bool useConfiguredOffset) {
+void SyncAllyAimFromHost(LocalPlayerContext& ctx, void* ally, const void* mainPl, bool useConfiguredOffset) {
     if (!ally || !mainPl) return;
     const float dx = useConfiguredOffset
-        ? g_cfg.mirror_offset_x.load(std::memory_order_relaxed)
+        ? ctx.policy.mirror_offset_x.load(std::memory_order_relaxed)
         : (CRefAt<float>(ally, kOffUPlayerPos + 0) - CRefAt<float>(mainPl, kOffUPlayerPos + 0));
     const float dy = useConfiguredOffset
         ? 0.0f
         : (CRefAt<float>(ally, kOffUPlayerPos + 4) - CRefAt<float>(mainPl, kOffUPlayerPos + 4));
     const float dz = useConfiguredOffset
-        ? g_cfg.mirror_offset_z.load(std::memory_order_relaxed)
+        ? ctx.policy.mirror_offset_z.load(std::memory_order_relaxed)
         : (CRefAt<float>(ally, kOffUPlayerPos + 8) - CRefAt<float>(mainPl, kOffUPlayerPos + 8));
 
     constexpr std::size_t kTargetPointOffs[7] = {
@@ -2023,7 +1990,7 @@ void SyncAllyRangedCursorFromHost(void* ally, void* mainPl) {
     }
 }
 
-void SyncAllyRangedWeaponState(void* ally, void* mainPl, bool mirrorMode,
+void SyncAllyRangedWeaponState(LocalPlayerContext& ctx, void* ally, void* mainPl, bool mirrorMode,
                                std::uint32_t reqAmmoItemId,
                                std::int32_t reqCoatingCursor,
                                bool isInitialSpawn,
@@ -2033,7 +2000,7 @@ void SyncAllyRangedWeaponState(void* ally, void* mainPl, bool mirrorMode,
     void* allyWp = CRefAt<void*>(ally, kOffUPlayerCurWeapon);
     if (!allyWp || !IsUnitLive(allyWp)) return;
 
-    AllyPouchContextScope pouchScope;
+    SimContextScope pouchScope(&ctx);
 
     auto getWpType = EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType);
     const std::int32_t allyWpType = getWpType(ally);
@@ -2177,11 +2144,11 @@ void SyncAllyRangedWeaponState(void* ally, void* mainPl, bool mirrorMode,
     }
 }
 
-void SyncAllyTransformFromHost(void* ally, const void* mainPl) {
+void SyncAllyTransformFromHost(LocalPlayerContext& ctx, void* ally, const void* mainPl) {
     if (!ally || !mainPl) return;
-    if (g_cfg.mirror_copy_pos.load(std::memory_order_relaxed)) {
-        const float ox = g_cfg.mirror_offset_x.load(std::memory_order_relaxed);
-        const float oz = g_cfg.mirror_offset_z.load(std::memory_order_relaxed);
+    if (ctx.policy.mirror_copy_pos.load(std::memory_order_relaxed)) {
+        const float ox = ctx.policy.mirror_offset_x.load(std::memory_order_relaxed);
+        const float oz = ctx.policy.mirror_offset_z.load(std::memory_order_relaxed);
 
         RefAt<float>(ally, kOffUPlayerPos + 0)     = CRefAt<float>(mainPl, kOffUPlayerPos + 0) + ox;
         RefAt<float>(ally, kOffUPlayerPos + 4)     = CRefAt<float>(mainPl, kOffUPlayerPos + 4);
@@ -2193,7 +2160,7 @@ void SyncAllyTransformFromHost(void* ally, const void* mainPl) {
         RefAt<float>(ally, kOffUPlayerPrevPos + 4) = CRefAt<float>(mainPl, kOffUPlayerPrevPos + 4);
         RefAt<float>(ally, kOffUPlayerPrevPos + 8) = CRefAt<float>(mainPl, kOffUPlayerPrevPos + 8) + oz;
     }
-    if (g_cfg.mirror_copy_rot.load(std::memory_order_relaxed)) {
+    if (ctx.policy.mirror_copy_rot.load(std::memory_order_relaxed)) {
         std::memcpy(reinterpret_cast<std::uint8_t*>(ally) + kOffUPlayerQuat,
                     reinterpret_cast<const std::uint8_t*>(mainPl) + kOffUPlayerQuat, 16U);
         std::memcpy(reinterpret_cast<std::uint8_t*>(ally) + kOffUPlayerForward,
@@ -2201,7 +2168,7 @@ void SyncAllyTransformFromHost(void* ally, const void* mainPl) {
     }
 }
 
-void SyncAllyCombatTargetsFromHost(void* ally, void* mainPl) {
+void SyncAllyCombatTargetsFromHost(LocalPlayerContext& ctx, void* ally, void* mainPl) {
     if (!ally || !mainPl || ally == mainPl || !IsUnitLive(ally) || !IsUnitLive(mainPl)) {
         return;
     }
@@ -2220,7 +2187,7 @@ void SyncAllyCombatTargetsFromHost(void* ally, void* mainPl) {
         std::int32_t state;
         std::int32_t pad;
     };
-    AllyExecContextScope execScope(true);
+    SimContextScope execScope(&ctx);
     for (std::uint64_t i = 0ULL; i < cnt; ++i) {
         const auto* entry = reinterpret_cast<const std::uint8_t*>(mainPl) +
                             kOffUPlayerTargetedEmList + static_cast<std::size_t>(i) * 0x30U;
@@ -2237,7 +2204,8 @@ void SyncAllyCombatTargetsFromHost(void* ally, void* mainPl) {
     }
 }
 
-void TickAllyLocalSimHelpers(void* ally) {
+static void TickAllyLocalSimHelpers(LocalPlayerContext& ctx) {
+    void* ally = ctx.identity.player.load(std::memory_order_acquire);
     if (!ally || !IsUnitLive(ally)) return;
 
     EngineFn<FnVoidPtr_t>(g_base, kRvaFnUPlayerUpdateMaxHp)(ally);
@@ -2332,7 +2300,7 @@ void ResetAllyPlMasterSafe(void* ctrl) {
     RefAt<std::uint8_t>(ctrl, 0x5F10U)  = 0U;
 }
 
-void ResetAllyStateSafe(void* pl) {
+void ResetAllyStateSafe(LocalPlayerContext& ctx, void* pl) {
     // Pure-local subset of uPlayer::resetState (0x142045350): skips Living Quarters mpCamera/0x12608+0x32D8
     // null derefs, sWwiseBgmManager, and sMhCamera singleton leaks.
     if (!pl || !IsUnitLive(pl)) return;
@@ -2402,53 +2370,35 @@ void ResetAllyStateSafe(void* pl) {
     if (void* dmgCheck = CRefAt<void*>(pl, kOffUPlayerDmgCheck)) {
         RefAt<std::int32_t>(dmgCheck, 0x6CU) = 0;
     }
-    if (IsEffectiveMirrorMode()) {
+    if (IsEffectiveMirrorMode(ctx)) {
         if (void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer)) {
             if (void* mainPl = GetHostMainPlayer(sPl); mainPl && mainPl != pl && IsUnitLive(mainPl)) {
-                SyncAllyCombatTargetsFromHost(pl, mainPl);
+                SyncAllyCombatTargetsFromHost(ctx, pl, mainPl);
             }
         }
     }
-    g_last_frame_input = AllyFrameInput{};
+    ctx.input.last_frame_input = {};
+    ctx.camera = {};
 }
 
-void FanOutWideRangeFromHostToAlly(void* hostPl) {
-    void* ally = g_ally.player.load(std::memory_order_acquire);
-    if (!ally || !hostPl || ally == hostPl || !IsUnitLive(hostPl) || !IsUnitLive(ally)) return;
-    if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(ally) != 0U) return;
-    if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U) return;
+void FanOutWideRangeFromHostToAllies(void* hostPl) {
+    g_players.ForEachActiveAlly([&](LocalPlayerContext& ctx) {
+        void* ally = ctx.identity.player.load(std::memory_order_acquire);
+        if (!ally || !hostPl || ally == hostPl || !IsUnitLive(hostPl) || !IsUnitLive(ally)) return;
+        if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(ally) != 0U) return;
+        if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U) return;
 
-    AllyPouchContextScope pouchScope;
-    DeliverLocalWideRange(hostPl, ally);
+        SimContextScope execScope(&ctx);
+        DeliverLocalWideRange(ctx, hostPl, ally);
+    });
 }
 
 void DestroyPlMasterWithSTimeGuard(void* ctrl) {
     if (!ctrl) return;
     void** vft = CRefAt<void**>(ctrl, 0);
     if (!vft || !vft[0]) return;
-    STimeSuppressGuard guard;
+    STimeSuppressScope guard;
     reinterpret_cast<FnPlMasterDtor_t>(vft[0])(ctrl, 1ULL);
-}
-
-bool IsInAllyMove() {
-    return tl_in_ally_move;
-}
-
-void ClearAllyMoveFlag() {
-    tl_in_ally_move = false;
-    SetAllyMovePouchFlag(false);
-}
-
-bool IsSuppressingSTimeKill() {
-    return tl_stime_suppress > 0;
-}
-
-bool GetAllyVirtualCamContext(float& outYawRad) {
-    if (!tl_use_virtual_cam) {
-        return false;
-    }
-    outYawRad = tl_virtual_cam_yaw;
-    return true;
 }
 
 void SetOrigPlMasterDtor(void* fn) {
@@ -2465,29 +2415,76 @@ void SetOrigRequestGestureFn(FnRequestGesture_t fn) {
 }
 
 void* __fastcall Detour_AllyPlMasterDtor(void* ctrl, std::uint64_t flags) {
-    if (ctrl) {
-        for (std::size_t i = 0; i < kMaxPendingDtors; ++i) {
-            if (g_ally.pending_dtors[i].ctrl.load(std::memory_order_acquire) == ctrl) {
-                g_ally.pending_dtors[i].ctrl.store(nullptr, std::memory_order_release);
-                g_ally.pending_dtors[i].pl.store(nullptr, std::memory_order_release);
-            }
-        }
-    }
+    if (ctrl) g_players.ClearPendingDtor(ctrl);
     void* origFn = g_orig_plmaster_dtor.load(std::memory_order_acquire);
     if (!origFn) return ctrl;
-    STimeSuppressGuard guard;
+    STimeSuppressScope guard;
     return reinterpret_cast<FnPlMasterDtor_t>(origFn)(ctrl, flags);
+}
+
+static AllyFrameInput BuildAllyFrameInput(LocalPlayerContext& ctx, void* ctrl, void* ally,
+                                          void* mainPl, void* mainCtrl,
+                                          std::int32_t mode, float dt, float timelineDt,
+                                          bool isDead, bool pulseActive) {
+    void* cmdCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCmdCtrl;
+    AllyInputContext inputCtx{};
+    inputCtx.ctx          = &ctx;
+    inputCtx.ally         = ally;
+    inputCtx.ctrl         = ctrl;
+    inputCtx.main_pl      = mainPl;
+    inputCtx.main_ctrl    = mainCtrl;
+    inputCtx.dt           = timelineDt;
+    inputCtx.is_dead      = isDead;
+    inputCtx.pulse_active = pulseActive;
+
+    // P1.4: Refresh Ally self-observation right before invoking an external C11 AI/TAS callback.
+    if (ctx.identity.slot_id == kPrimaryAllySlotId && HasExternalInputProvider()) {
+        MhwAllySelfObs freshSelf{};
+        if (SafeCaptureSelfObsImpl(ctx, ally, ctrl, &freshSelf)) {
+            ctx.obs.PublishSelfObservation(
+                freshSelf, ctx.obs.frame_seq, ctx.obs.sim_time_sec, dt, GetCurrentAreaId(g_base), mode);
+        }
+    }
+
+    if (ctx.identity.slot_id == kPrimaryAllySlotId && ConsumeReplayStartResetRequest()) {
+        ResetAllyReplayTransientState(ctx, ctrl, ally, cmdCtrl);
+    }
+
+    AllyFrameInput in{};
+    SampleAllyInput(mode, inputCtx, in);
+
+    if (pulseActive) {
+        in.vpad_bits |= (1ULL << static_cast<std::uint32_t>(ctx.input.active_pulse_bit));
+        --ctx.input.active_pulse_rem;
+        if (ctx.input.active_pulse_rem == 0) {
+            ctx.input.active_pulse_bit = -1;
+        }
+    }
+
+    UpdateAllyVirtualPad(ctx, in);
+    ctx.input.last_frame_input = in;
+    ctx.camera.has_virtual_cam = in.has_virtual_cam;
+    ctx.camera.virtual_cam_yaw = in.virtual_cam_yaw;
+    ctx.camera.virtual_cam_pitch = in.virtual_cam_pitch;
+    ctx.camera.has_explicit_aim = in.has_explicit_aim;
+    std::memcpy(ctx.camera.aim_origin, in.aim_origin, sizeof(in.aim_origin));
+    std::memcpy(ctx.camera.aim_dir, in.aim_dir, sizeof(in.aim_dir));
+    std::memcpy(ctx.camera.reticle_pos, in.reticle_pos, sizeof(in.reticle_pos));
+    return in;
 }
 
 void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
     if (!ctrl || g_shutting_down.load(std::memory_order_acquire)) return;
 
+    auto* slot = g_players.FindAllyByCtrl(ctrl);
+    if (!slot) return;
+    auto& ctx = *slot;
     void* ally = CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr);
-    if (!ally || ally != g_ally.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
+    if (!ally || ally != ctx.identity.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
         return;
     }
 
-    AllyPouchContextScope pouchScope;
+    SimContextScope pouchScope(&ctx);
 
     EngineFn<FnUHumanSetSpecialFlag_t>(g_base, kRvaFnUHumanSetSpecialFlag)(ally, 0U);
 
@@ -2536,14 +2533,14 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
 
     if (void* dmgCheck = CRefAt<void*>(ally, kOffUPlayerDmgCheck)) {
         const int32_t reactId = CRefAt<int32_t>(dmgCheck, 0x6CU);
-        if (reactId != 0 && reactId != g_ally.prev_dmg_react_id) {
-            g_ally.dmg_react_count.fetch_add(1, std::memory_order_relaxed);
-            g_ally.last_dmg_react_id.store(reactId, std::memory_order_relaxed);
+        if (reactId != 0 && reactId != ctx.identity.prev_dmg_react_id) {
+            ctx.telemetry.dmg_react_count.fetch_add(1, std::memory_order_relaxed);
+            ctx.telemetry.last_dmg_react_id.store(reactId, std::memory_order_relaxed);
             Logf("[HIT ] Ally damage reaction=%d (flags0=0x%X, act=%d:%d)",
                  reactId, CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags0),
                  CRefAt<int32_t>(ally, kOffUPlayerActionSet), CRefAt<int32_t>(ally, kOffUPlayerActionId));
         }
-        g_ally.prev_dmg_react_id = reactId;
+        ctx.identity.prev_dmg_react_id = reactId;
     }
 
     void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
@@ -2553,13 +2550,13 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
     }
     void* mainCtrl = mainPl ? CRefAt<void*>(mainPl, kOffUPlayerHmCtrl) : nullptr;
 
-    const int32_t reqBit = g_ally.req_pulse_bit.exchange(-1, std::memory_order_acq_rel);
+    const int32_t reqBit = ctx.identity.req_pulse_bit.exchange(-1, std::memory_order_acq_rel);
     if (reqBit >= 0 && reqBit < 46) {
-        g_ally.active_pulse_bit = reqBit;
-        g_ally.active_pulse_rem = std::max<int32_t>(1, g_ally.req_pulse_frames.load(std::memory_order_relaxed));
+        ctx.input.active_pulse_bit = reqBit;
+        ctx.input.active_pulse_rem = std::max<int32_t>(1, ctx.identity.req_pulse_frames.load(std::memory_order_relaxed));
     }
 
-    const int32_t mode = g_cfg.mode.load(std::memory_order_relaxed);
+    const int32_t mode = ctx.policy.mode.load(std::memory_order_relaxed);
     const float dt = std::clamp(CRefAt<float>(ally, kOffUnitDeltaSec), 0.0f, 0.1f);
     // Use unscaled MoveLine[10].mDeltaSec (sMhUnit + 0xA54) for input/replay timeline advancement
     // so Replay matches RecordHostTick's hitstop-free clock even when Host vs Ally hitstop differs.
@@ -2573,62 +2570,29 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
 
     bool isDead = (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U);
     if (isDead) {
-        if (g_cfg.auto_revive.load(std::memory_order_relaxed)) {
-            g_ally.dead_elapsed_sec += dt;
-            if (g_ally.dead_elapsed_sec >= 3.0f) {
-                ReviveAllyInPlace(ctrl, ally, mainPl);
+        if (ctx.policy.auto_revive.load(std::memory_order_relaxed)) {
+            ctx.identity.dead_elapsed_sec += dt;
+            if (ctx.identity.dead_elapsed_sec >= 3.0f) {
+                ReviveAllyInPlace(ctx, ctrl, ally, mainPl);
                 isDead = (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U);
             }
         }
     } else {
-        g_ally.dead_elapsed_sec = 0.0f;
+        ctx.identity.dead_elapsed_sec = 0.0f;
     }
 
     const bool pulseActive =
-        (!isDead && g_ally.active_pulse_rem > 0 &&
-         g_ally.active_pulse_bit >= 0 && g_ally.active_pulse_bit < 46);
-
-    AllyInputContext inputCtx{};
-    inputCtx.ally         = ally;
-    inputCtx.ctrl         = ctrl;
-    inputCtx.main_pl      = mainPl;
-    inputCtx.main_ctrl    = mainCtrl;
-    inputCtx.dt           = timelineDt;
-    inputCtx.is_dead      = isDead;
-    inputCtx.pulse_active = pulseActive;
-
-    // P1.4: Refresh Ally self-observation right before invoking an external C11 AI/TAS callback.
-    if (HasExternalInputProvider()) {
-        MhwAllySelfObs freshSelf{};
-        if (SafeCaptureSelfObsImpl(ally, ctrl, &freshSelf)) {
-            PublishAllySelfObservation(
-                freshSelf, g_obs_frame_seq, g_obs_sim_time_sec, dt, GetCurrentAreaId(g_base), mode);
-        }
-    }
+        (!isDead && ctx.input.active_pulse_rem > 0 &&
+         ctx.input.active_pulse_bit >= 0 && ctx.input.active_pulse_bit < 46);
 
     void* cmdCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCmdCtrl;
-    if (ConsumeReplayStartResetRequest()) {
-        ResetAllyReplayTransientState(ctrl, ally, cmdCtrl);
-    }
-
-    AllyFrameInput in{};
-    SampleAllyInput(mode, inputCtx, in);
-
-    if (pulseActive) {
-        in.vpad_bits |= (1ULL << static_cast<std::uint32_t>(g_ally.active_pulse_bit));
-        --g_ally.active_pulse_rem;
-        if (g_ally.active_pulse_rem == 0) {
-            g_ally.active_pulse_bit = -1;
-        }
-    }
-
-    UpdateAllyVirtualPad(in);
-    g_last_frame_input = in;
+    const AllyFrameInput in = BuildAllyFrameInput(ctx, ctrl, ally, mainPl, mainCtrl,
+                                                mode, dt, timelineDt, isDead, pulseActive);
 
     MhwAllyControlProfile ctrlProf{};
     const MhwAllyControlProfile* ctrlProfPtr = nullptr;
-    if (!in.is_mirror && IsAllyControlProfileOverrideEnabled()) {
-        GetAllyControlProfile(ctrlProf);
+    if (!in.is_mirror && ctx.inventory.IsProfileOverrideEnabled()) {
+        ctx.inventory.GetControlProfile(ctrlProf);
         if (ctrlProf.overrideEnabled != 0U) {
             ctrlProfPtr = &ctrlProf;
         }
@@ -2651,46 +2615,46 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
         RefAt<std::uint8_t>(ctrl, 0x9F8U) = in.menu_9f8;
     }
 
-    const bool hasLiveCam = HasLiveAllyCamera();
+    const bool hasLiveCam = HasLiveAllyCamera(ctx);
     RefAt<std::uint8_t>(ally, kOffUPlayerRumbleFlag) = 1U;
 
     if (in.use_host_aim && mainPl) {
         if (!hasLiveCam) {
-            SyncAllyAimFromHost(ally, mainPl, g_cfg.mirror_copy_pos.load(std::memory_order_relaxed));
+            SyncAllyAimFromHost(ctx, ally, mainPl, ctx.policy.mirror_copy_pos.load(std::memory_order_relaxed));
         }
         SyncAllyRangedCursorFromHost(ally, mainPl);
     }
 
-    SyncAllyHurtbox(ally, g_cfg.enable_hurtbox.load(std::memory_order_relaxed));
-    TickAllyLocalSimHelpers(ally);
+    SyncAllyHurtbox(ally, ctx.policy.enable_hurtbox.load(std::memory_order_relaxed));
+    TickAllyLocalSimHelpers(ctx);
     if (CRefAt<char>(ally, kOffUPlayerIsHubMode) == 0 &&
         CRefAt<void*>(ally, kOffUPlayerSlingerEquip) != nullptr) {
         EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterSlingerPouchSync)(ctrl);
     }
 
     // P0.4: Independent combat aggro evaluation in non-mirror modes.
-    if (!in.is_mirror && !isDead && g_cfg.enable_independent_aggro.load(std::memory_order_relaxed)) {
-        SyncAllyIndependentCombatState(ally);
+    if (!in.is_mirror && !isDead && ctx.policy.enable_independent_aggro.load(std::memory_order_relaxed)) {
+        SyncAllyIndependentCombatState(ctx, ally);
     }
 
     // P0.1: Independent virtual-pouch crafting (runs before ranged weapon & item latch so freshly
     // crafted ammo/coatings/potions are immediately usable on the same frame).
     if (!isDead && in.req_craft_count != 0) {
         if (in.req_craft_recipe_id >= 0) {
-            g_ally_pouch.CraftByRecipe(
+            ctx.CraftByRecipe(
                 static_cast<std::uint32_t>(in.req_craft_recipe_id), in.req_craft_count);
         } else if (in.req_craft_result_item_id != 0U) {
-            g_ally_pouch.CraftByResultItem(in.req_craft_result_item_id, in.req_craft_count);
+            ctx.CraftByResultItem(in.req_craft_result_item_id, in.req_craft_count);
         }
     }
 
     if (!in.is_mirror) {
-        SyncAllyRangedWeaponState(ally, nullptr, false,
+        SyncAllyRangedWeaponState(ctx, ally, nullptr, false,
                                   in.req_ammo_item_id, in.req_coating_cursor, false,
                                   in.req_special_ammo, in.req_coating_direct_equip);
     }
 
-    if (g_cfg.keep_hp_full.load(std::memory_order_relaxed)) {
+    if (ctx.policy.keep_hp_full.load(std::memory_order_relaxed)) {
         if (void* hpMgr = CRefAt<void*>(ally, kOffUPlayerHealthMgr)) {
             const float maxHp = CRefAt<float>(hpMgr, 0x60U);
             if (maxHp > 0.0f) RefAt<float>(hpMgr, 0x64U) = maxHp;
@@ -2704,21 +2668,21 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
     if (in.req_gesture_id >= 0) {
         InvokeOrigRequestGesture(ally, static_cast<std::uint32_t>(in.req_gesture_id), in.req_gesture_subflag);
     }
-    if (g_ally.pending_mirror_item_frames > 0 && g_ally.pending_mirror_item_id != 0U) {
-        const std::uint32_t pendingId = g_ally.pending_mirror_item_id;
-        if (!in.is_mirror || isDead || !g_cfg.mirror_sync_items.load(std::memory_order_relaxed) ||
+    if (ctx.policy.pending_mirror_item_frames > 0 && ctx.policy.pending_mirror_item_id != 0U) {
+        const std::uint32_t pendingId = ctx.policy.pending_mirror_item_id;
+        if (!in.is_mirror || isDead || !ctx.policy.mirror_sync_items.load(std::memory_order_relaxed) ||
             CRefAt<std::uint32_t>(ctrl, 0x1380U) == pendingId ||
             CRefAt<std::uint32_t>(ctrl, 0x1384U) == pendingId ||
             CRefAt<std::int32_t>(ctrl, 0x1388U) == 1 ||
             CRefAt<std::uint32_t>(ally, 0x7C48U) == pendingId) {
-            g_ally.pending_mirror_item_id     = 0U;
-            g_ally.pending_mirror_item_frames = 0;
+            ctx.policy.pending_mirror_item_id     = 0U;
+            ctx.policy.pending_mirror_item_frames = 0;
         } else {
-            --g_ally.pending_mirror_item_frames;
-            RefAt<std::uint8_t>(ctrl, 0x138DU) = g_ally.pending_mirror_item_shortcut;
+            --ctx.policy.pending_mirror_item_frames;
+            RefAt<std::uint8_t>(ctrl, 0x138DU) = ctx.policy.pending_mirror_item_shortcut;
             InvokeOrigRequestItem(ctrl, pendingId);
-            if (g_ally.pending_mirror_item_frames == 0) {
-                g_ally.pending_mirror_item_id = 0U;
+            if (ctx.policy.pending_mirror_item_frames == 0) {
+                ctx.policy.pending_mirror_item_id = 0U;
             }
         }
     }
@@ -2732,7 +2696,7 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
         RefAt<std::uint8_t>(sGuiTimers, kOffSMhGuiGhillieFlag) = savedGhillieGui;
     }
 
-    UpdateAllyMashGacha(ctrl, ally);
+    UpdateAllyMashGacha(ctx, ctrl, ally);
 
     if (void* wpParam = CRefAt<void*>(ally, kOffUPlayerWpParam)) {
         RefAt<std::uint32_t>(cmdCtrl, 0x9D0U) = CRefAt<std::uint32_t>(wpParam, 0x338U);
@@ -2752,7 +2716,7 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
                     reinterpret_cast<const std::uint8_t*>(mainCtrl) + kOffPlMasterPadButtons,
                     kSizePlMasterPadButtons);
     } else {
-        RunAllyCmdCtrlUpdate(cmdCtrl, in, hasLiveCam);
+        FeedAllyCommandControllerInput(ctx, cmdCtrl, in, hasLiveCam);
     }
 
     EngineFn<FnPlMasterPostCmd_t>(g_base, kRvaFnPlMasterPostCmd)(ctrl);
@@ -2797,16 +2761,16 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
         }
     } else if (!isDead) {
         {
-            AllyExecContextScope execScope(true);
+            SimContextScope execScope(&ctx);
             EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterToggleSprint)(ctrl);
         }
-        InvokeAllyNativeToggleAim(ctrl, ally, ctrlProfPtr);
+        InvokeAllyNativeToggleAim(ctx, ctrl, ally, ctrlProfPtr);
     }
-    InvokeAllySlingerAimFlags(ctrl);
+    InvokeAllySlingerAimFlags(ctx, ctrl);
     if (!hasLiveCam && !(in.use_host_aim && mainPl)) {
-        SynthesizeAllyAimFromInput(ally, in, ctrlProfPtr);
+        SynthesizeAllyAimFromInput(ctx, ally, in, ctrlProfPtr);
     } else if (hasLiveCam && in.has_explicit_aim && !in.has_virtual_cam && !in.use_host_aim) {
-        SynthesizeAllyAimFromInput(ally, in, ctrlProfPtr);
+        SynthesizeAllyAimFromInput(ctx, ally, in, ctrlProfPtr);
     }
     EngineFn<FnPlMasterPostCmd_t>(g_base, kRvaFnPlMasterDashTurn)(ctrl);
 
@@ -2860,29 +2824,29 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
     }
 
     DecayAutoSheatheItemQueue(ctrl, ally, cmdCtrl);
-    PublishAllyTelemetry(ctrl, ally, mainPl, mainCtrl, cmdCtrl,
+    PublishAllyTelemetry(ctx, ctrl, ally, mainPl, mainCtrl, cmdCtrl,
                          in.vpad_bits, in.lx, in.ly, in.cam_rel, mode);
-    tl_in_ally_move = true;
-    SetAllyMovePouchFlag(true);
+    SetMoveSimContext(&ctx);
 }
 
 void __fastcall Detour_AllyPlMasterPostMove(void* ctrl) {
+    ClearMoveSimContext();
     if (!ctrl || g_shutting_down.load(std::memory_order_acquire)) {
-        ClearAllyMoveFlag();
         return;
     }
+    auto* slot = g_players.FindAllyByCtrl(ctrl);
+    if (!slot) return;
+    auto& ctx = *slot;
     void* ally = CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr);
-    if (!ally || ally != g_ally.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
-        ClearAllyMoveFlag();
+    if (!ally || ally != ctx.identity.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
         return;
     }
 
-    g_ally.post_ticks.fetch_add(1, std::memory_order_relaxed);
+    ctx.telemetry.post_ticks.fetch_add(1, std::memory_order_relaxed);
     const bool triggerWideRange = ((CRefAt<std::uint32_t>(ally, 0x8948U) >> 14) & 1U) != 0U &&
                                   ((CRefAt<std::uint32_t>(ally, 0x89A8U) >> 14) & 1U) == 0U;
-    if (HasLiveAllyCamera()) {
-        AllyPouchContextScope pouchScope;
-        AllyExecContextScope execScope(true);
+    if (HasLiveAllyCamera(ctx)) {
+        SimContextScope execScope(&ctx);
         AllyPostMoveHostScope hostScope;
         EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterVftPostMove)(ctrl);
     }
@@ -2894,33 +2858,44 @@ void __fastcall Detour_AllyPlMasterPostMove(void* ctrl) {
             EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(mainPl) == 0U &&
             EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(mainPl) == 0U) {
             // The outer uPlayer::move scope would suppress the host item effects.
-            HostExecContextScope hostScope;
-            DeliverLocalWideRange(ally, mainPl);
+            HostSimContextScope hostScope;
+            DeliverLocalWideRange(ctx, ally, mainPl);
         }
+        g_players.ForEachActiveAlly([&](LocalPlayerContext& otherCtx) {
+            if (&otherCtx == &ctx) return;
+            void* target = otherCtx.identity.player.load(std::memory_order_acquire);
+            if (!target || !IsUnitLive(target) ||
+                EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsRiding)(target) != 0U ||
+                EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(target) != 0U) return;
+            SimContextScope scope(&otherCtx);
+            DeliverLocalWideRange(otherCtx, ally, target);
+        });
     }
-    ClearAllyMoveFlag();
 }
 
 void __fastcall Detour_AllyPlMasterEndFrame(void* ctrl) {
     // Note: PlMaster::vft[9] (0x141196A80) is actually PlMaster::eventDemoMove (invoked ONLY during
     // Event Demo / Cutscene ticks via uPlayer::vft[+0x58] = 0x1420388D0). Normal gameplay per-frame
-    // post-resetPerFrame work runs in RunAllyPostLateMove() via Detour_UPlayerLateMove (0x1420402D0).
-    ClearAllyMoveFlag();
+    // post-resetPerFrame work runs in RunAllyPostLateMove via Detour_UPlayerLateMove (0x1420402D0).
+    ClearMoveSimContext();
     if (!ctrl || g_shutting_down.load(std::memory_order_acquire)) return;
+    auto* slot = g_players.FindAllyByCtrl(ctrl);
+    if (!slot) return;
+    auto& ctx = *slot;
     void* ally = CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr);
-    if (!ally || ally != g_ally.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
+    if (!ally || ally != ctx.identity.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
         return;
     }
 
-    AllyPouchContextScope pouchScope;
+    SimContextScope pouchScope(&ctx);
     EngineFn<FnPlMasterBaseEndFrame_t>(g_base, kRvaFnPlMasterBaseEndFrame)(ctrl);
 
     // Port PlMaster::eventDemoMove (0x141196A80) save+0x1403E1 option flag & +0x5EEC timer decay
     std::uint8_t targetCamOpt = 0U;
     bool haveTargetCamOpt = false;
-    if (!IsEffectiveMirrorMode() && IsAllyControlProfileOverrideEnabled()) {
+    if (!IsEffectiveMirrorMode(ctx) && ctx.inventory.IsProfileOverrideEnabled()) {
         MhwAllyControlProfile prof{};
-        GetAllyControlProfile(prof);
+        ctx.inventory.GetControlProfile(prof);
         if (prof.overrideEnabled != 0U) {
             targetCamOpt = prof.targetCam;
             haveTargetCamOpt = true;
@@ -2957,37 +2932,37 @@ void __fastcall Detour_AllyPlMasterEndFrame(void* ctrl) {
     RefAt<std::uint8_t>(ctrl,  0x50D8U) = 0U;
 }
 
-void RunAllyPostLateMove(void* ally) {
+void RunAllyPostLateMove(LocalPlayerContext& ctx, void* ally) {
     // Runs every normal gameplay frame right after uPlayer::lateMove (0x1420402D0) returns:
     // - Both mainPl & ally have finished Pass 1 (uPlayer::move) and ally has finished PlMaster::postMove
     //   AND cButtonMessage::resetPerFrame (0x14179F4B0).
-    ClearAllyMoveFlag();
+    ClearMoveSimContext();
     if (!ally || g_shutting_down.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
         return;
     }
-    if (ally != g_ally.player.load(std::memory_order_acquire)) {
+    if (ally != ctx.identity.player.load(std::memory_order_acquire)) {
         return;
     }
     void* ctrl = CRefAt<void*>(ally, kOffUPlayerHmCtrl);
-    if (!ctrl || ctrl != g_ally.ctrl.load(std::memory_order_acquire)) {
+    if (!ctrl || ctrl != ctx.identity.ctrl.load(std::memory_order_acquire)) {
         return;
     }
 
-    AllyPouchContextScope pouchScope;
-    const std::uint64_t lateTick = g_ally.late_ticks.fetch_add(1, std::memory_order_relaxed) + 1ULL;
+    SimContextScope pouchScope(&ctx);
+    const std::uint64_t lateTick = ctx.telemetry.late_ticks.fetch_add(1, std::memory_order_relaxed) + 1ULL;
     if (lateTick == 1ULL) {
         Logf("[ALLY] PostLateMove active (pl=%p, ctrl=%p, mirror=%d, sceneInteract=%d, syncSlinger=%d).",
-             ally, ctrl, IsEffectiveMirrorMode() ? 1 : 0,
-             g_cfg.enable_scene_interact.load(std::memory_order_relaxed) ? 1 : 0,
-             g_cfg.mirror_sync_slinger.load(std::memory_order_relaxed) ? 1 : 0);
+             ally, ctrl, IsEffectiveMirrorMode(ctx) ? 1 : 0,
+             ctx.policy.enable_scene_interact.load(std::memory_order_relaxed) ? 1 : 0,
+             ctx.policy.mirror_sync_slinger.load(std::memory_order_relaxed) ? 1 : 0);
     }
 
-    PrepareAllyInteractFrame(ally, &g_last_frame_input);
+    PrepareAllyInteractFrame(ctx, ally, &ctx.input.last_frame_input);
 
     // Tick Ally's native cPlCameraController (0x1412A0530) at MoveLine 0x0A post-late phase,
     // matching Host's 0x142047A70 -> 0x1411A9AB0 order BEFORE MoveLine 0x10 uMhCamera::move.
-    if (HasLiveAllyCamera()) {
-        AllyExecContextScope execScope(true);
+    if (HasLiveAllyCamera(ctx)) {
+        SimContextScope execScope(&ctx);
         RefAt<std::uint8_t>(ally, kOffUPlayerRumbleFlag) = 1U;
         std::memset(
             reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
@@ -2997,7 +2972,7 @@ void RunAllyPostLateMove(void* ally) {
     }
 
     // Mirror post-lateMove state alignment after both host & ally complete this frame's move
-    if (IsEffectiveMirrorMode()) {
+    if (IsEffectiveMirrorMode(ctx)) {
         void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
         void* mainPl = sPl ? GetHostMainPlayer(sPl) : nullptr;
         if (mainPl && mainPl != ally && IsUnitLive(mainPl)) {
@@ -3010,54 +2985,58 @@ void RunAllyPostLateMove(void* ally) {
             };
             if (EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) == 0U &&
                 !isWingdrakeOrTravel(ally) && !isWingdrakeOrTravel(mainPl)) {
-                SyncAllyTransformFromHost(ally, mainPl);
+                SyncAllyTransformFromHost(ctx, ally, mainPl);
             }
-            if (g_cfg.mirror_sync_slinger.load(std::memory_order_relaxed)) {
-                SyncAllySlingerFromHost(ally, mainPl);
+            if (ctx.policy.mirror_sync_slinger.load(std::memory_order_relaxed)) {
+                SyncAllySlingerFromHost(ctx, ally, mainPl);
             }
-            SyncAllyRangedWeaponState(ally, mainPl, true);
+            SyncAllyRangedWeaponState(ctx, ally, mainPl, true);
         }
     }
 
     // P1.4: Publish full thread-safe Observation snapshot (self + nearest 8 large monsters) under SEH.
-    PublishFullAllyObservation(ally, ctrl, CRefAt<float>(ally, kOffUnitDeltaSec));
+    PublishFullAllyObservation(ctx, ally, ctrl, CRefAt<float>(ally, kOffUnitDeltaSec));
 }
 
 void __fastcall Detour_AllyPlMasterOnActionStart(void* ctrl, const std::int32_t* action) {
     if (!ctrl || !action || g_shutting_down.load(std::memory_order_acquire)) return;
+    auto* slot = g_players.FindAllyByCtrl(ctrl);
+    if (!slot) return;
+    auto& ctx = *slot;
     void* ally = CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr);
-    if (!ally || ally != g_ally.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
+    if (!ally || ally != ctx.identity.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
         return;
     }
 
-    AllyPouchContextScope pouchScope;
-    AllyExecContextScope execScope(true);
+    SimContextScope execScope(&ctx);
     EngineFn<FnPlBaseOnActionStart_t>(g_base, kRvaFnPlMasterVftOnActionStart)(ctrl, action);
 }
 
 void __fastcall Detour_AllyPlMasterOnActionEnd(void* ctrl, const std::int32_t* action) {
     if (!ctrl || g_shutting_down.load(std::memory_order_acquire)) return;
+    auto* slot = g_players.FindAllyByCtrl(ctrl);
+    if (!slot) return;
+    auto& ctx = *slot;
     void* ally = CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr);
-    if (!ally || ally != g_ally.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
+    if (!ally || ally != ctx.identity.player.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
         return;
     }
 
-    AllyPouchContextScope pouchScope;
-    AllyExecContextScope execScope(true);
+    SimContextScope execScope(&ctx);
     EngineFn<FnPlBaseOnActionStart_t>(g_base, kRvaFnPlMasterVftOnActionEnd)(ctrl, action);
 }
 
-bool HasLiveAllyCamera() {
-    void* ally = g_ally.player.load(std::memory_order_acquire);
-    void* cam  = g_ally.cam.load(std::memory_order_acquire);
+bool HasLiveAllyCamera(LocalPlayerContext& ctx) {
+    void* ally = ctx.identity.player.load(std::memory_order_acquire);
+    void* cam  = ctx.identity.cam.load(std::memory_order_acquire);
     return ally && cam && IsUnitLive(ally) && IsUnitLive(cam) &&
            CRefAt<void*>(ally, kOffUPlayerCamera) == cam;
 }
 
-void PrepareAllyCameraBeforeMove(void* ally, void* ctrl, void* cam) {
+void PrepareAllyCameraBeforeMove(LocalPlayerContext& ctx, void* ally, void* ctrl, void* cam) {
     if (!ally || !ctrl || !cam || !IsUnitLive(ally) || !IsUnitLive(cam)) return;
 
-    if (g_last_frame_input.use_host_aim) {
+    if (ctx.input.last_frame_input.use_host_aim) {
         void* hostCam = nullptr;
         if (void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer)) {
             if (void* mainPl = GetHostMainPlayer(sPl); mainPl && mainPl != ally && IsUnitLive(mainPl)) {
@@ -3082,12 +3061,12 @@ void PrepareAllyCameraBeforeMove(void* ally, void* ctrl, void* cam) {
                 RefAt<std::uint8_t>(cam, kOffUMhCamForceReq)         = 1U;
             }
         }
-    } else if (g_last_frame_input.has_virtual_cam) {
+    } else if (ctx.camera.has_virtual_cam) {
         constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
-        float yawDeg = std::fmod(g_last_frame_input.virtual_cam_yaw * kRadToDeg + 180.0f, 360.0f);
+        float yawDeg = std::fmod(ctx.camera.virtual_cam_yaw * kRadToDeg + 180.0f, 360.0f);
         if (yawDeg < 0.0f) yawDeg += 360.0f;
         yawDeg -= 180.0f;
-        const float pitchDeg = std::clamp(-g_last_frame_input.virtual_cam_pitch * kRadToDeg, -85.0f, 85.0f);
+        const float pitchDeg = std::clamp(-ctx.camera.virtual_cam_pitch * kRadToDeg, -85.0f, 85.0f);
         if (std::isfinite(yawDeg) && std::isfinite(pitchDeg)) {
             RefAt<std::uint8_t>(cam, kOffUMhCamAutoTerrainPitch) = 0U;
             RefAt<float>(cam, kOffUMhCamForcePitchDeg)           = pitchDeg;
@@ -3097,11 +3076,11 @@ void PrepareAllyCameraBeforeMove(void* ally, void* ctrl, void* cam) {
     }
 }
 
-void PostAllyCameraMove(void* ally, void* ctrl, void* cam) {
+void PostAllyCameraMove(LocalPlayerContext& ctx, void* ally, void* ctrl, void* cam) {
     (void)ctrl;
     if (!ally || !cam || !IsUnitLive(cam)) return;
 
-    const std::uint64_t camTick = g_ally.cam_ticks.fetch_add(1ULL, std::memory_order_relaxed) + 1ULL;
+    const std::uint64_t camTick = ctx.telemetry.cam_ticks.fetch_add(1ULL, std::memory_order_relaxed) + 1ULL;
     if (camTick == 1ULL) {
         Logf("[CAM  ] Native Ally uMhCamera::move active (cam=%p, pl=%p, col=%p, pitch=%.1f, yaw=%.1f).",
              cam, ally, CRefAt<void*>(cam, kOffUMhCamObjColl),
@@ -3109,10 +3088,10 @@ void PostAllyCameraMove(void* ally, void* ctrl, void* cam) {
              CRefAt<float>(cam, kOffUMhCamYawDeg));
     }
 
-    if (g_last_frame_input.has_explicit_aim &&
-        !g_last_frame_input.has_virtual_cam &&
-        !g_last_frame_input.use_host_aim) {
-        SynthesizeAllyAimFromInput(ally, g_last_frame_input, nullptr);
+    if (ctx.camera.has_explicit_aim &&
+        !ctx.camera.has_virtual_cam &&
+        !ctx.input.last_frame_input.use_host_aim) {
+        SynthesizeAllyAimFromInput(ctx, ally, ctx.input.last_frame_input, nullptr);
     }
 }
 

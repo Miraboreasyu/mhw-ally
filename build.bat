@@ -31,6 +31,7 @@ cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNI
     "src\log.cpp" ^
     "src\hook_engine.cpp" ^
     "src\ally_state.cpp" ^
+    "src\player_context.cpp" ^
     "src\ally_pouch.cpp" ^
     "src\ally_input.cpp" ^
     "src\ally_interact.cpp" ^

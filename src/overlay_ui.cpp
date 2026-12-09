@@ -133,17 +133,18 @@ const char* InteractKindName(std::int32_t kind) {
 }
 
 void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userData*/) {
+    auto& ally = g_players.PrimaryAlly();
     if (!ctx || !ctx->api || !ctx->api->ui) return;
     if (g_shutting_down.load(std::memory_order_acquire)) return;
     const MhwOverlayUiApi* ui = ctx->api->ui;
     const float uiScale = (ctx->display.uiScale > 0.5f) ? ctx->display.uiScale : 1.0f;
 
     const bool hooksOk = g_hooks_ok.load(std::memory_order_acquire);
-    const std::int32_t state = g_ally.state.load(std::memory_order_acquire);
+    const std::int32_t state = ally.identity.state.load(std::memory_order_acquire);
     const bool hasExtApi = HasExternalInputProvider();
 
     MhwAllyObservation obs{};
-    const bool hasObs = CopyLatestObservation(obs);
+    const bool hasObs = ally.obs.CopyLatestObservation(obs);
     const std::int32_t areaId = (hasObs && obs.areaId >= 0) ? obs.areaId
                                                             : (hooksOk ? SafeReadAreaIdForUi(g_base) : -1);
 
@@ -184,7 +185,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
 
     // ---- Lifecycle ----
     MhwAllyLoadoutSpec loadoutSpec{};
-    GetAllyLoadoutSpec(loadoutSpec);
+    ally.inventory.GetLoadoutSpec(loadoutSpec);
     const char* spawnLabel = "Spawn Ally (Clone Gear)###spawn";
     if (state != kStateIdle) {
         spawnLabel = "Respawn Ally###spawn";
@@ -197,24 +198,24 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     ui->SeparatorText("Lifecycle");
     ui->BeginDisabled(!hooksOk || areaId <= 0);
     if (ui->Button(spawnLabel, MhwOvlVec2{0.0f, 0.0f})) {
-        g_ally.req_spawn.store(true, std::memory_order_release);
+        ally.identity.req_spawn.store(true, std::memory_order_release);
     }
     ui->EndDisabled();
 
     ui->SameLine(0.0f, 8.0f * uiScale);
     ui->BeginDisabled(state == kStateIdle);
     if (ui->Button("Despawn Ally###despawn", MhwOvlVec2{0.0f, 0.0f})) {
-        g_ally.req_despawn.store(true, std::memory_order_release);
+        ally.identity.req_despawn.store(true, std::memory_order_release);
     }
     ui->SameLine(0.0f, 8.0f * uiScale);
     if (ui->Button("Teleport to Me###tp", MhwOvlVec2{0.0f, 0.0f})) {
-        g_ally.req_teleport.store(true, std::memory_order_release);
+        ally.identity.req_teleport.store(true, std::memory_order_release);
     }
     ui->EndDisabled();
 
     // ---- Control Mode ----
     ui->SeparatorText("Control Mode");
-    std::int32_t mode = g_cfg.mode.load(std::memory_order_relaxed);
+    std::int32_t mode = ally.policy.mode.load(std::memory_order_relaxed);
     if (mode < kModeStandby || mode > kModeReplay) {
         mode = kModeMirror;
     }
@@ -226,7 +227,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     };
     ui->SetNextItemWidth(260.0f * uiScale);
     if (ui->Combo("Mode###ctrl_mode", &mode, kModes, 4)) {
-        g_cfg.mode.store(mode, std::memory_order_relaxed);
+        ally.policy.mode.store(mode, std::memory_order_relaxed);
     }
     if (hasExtApi) {
         ui->SameLine(0.0f, 8.0f * uiScale);
@@ -234,53 +235,53 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     }
 
     if (mode == kModeMirror) {
-        bool copyPos = g_cfg.mirror_copy_pos.load(std::memory_order_relaxed);
-        bool copyRot = g_cfg.mirror_copy_rot.load(std::memory_order_relaxed);
-        bool syncSlg = g_cfg.mirror_sync_slinger.load(std::memory_order_relaxed);
-        bool syncEmo = g_cfg.mirror_sync_emotes.load(std::memory_order_relaxed);
-        bool syncItm = g_cfg.mirror_sync_items.load(std::memory_order_relaxed);
-        float offX = g_cfg.mirror_offset_x.load(std::memory_order_relaxed);
-        float offZ = g_cfg.mirror_offset_z.load(std::memory_order_relaxed);
+        bool copyPos = ally.policy.mirror_copy_pos.load(std::memory_order_relaxed);
+        bool copyRot = ally.policy.mirror_copy_rot.load(std::memory_order_relaxed);
+        bool syncSlg = ally.policy.mirror_sync_slinger.load(std::memory_order_relaxed);
+        bool syncEmo = ally.policy.mirror_sync_emotes.load(std::memory_order_relaxed);
+        bool syncItm = ally.policy.mirror_sync_items.load(std::memory_order_relaxed);
+        float offX = ally.policy.mirror_offset_x.load(std::memory_order_relaxed);
+        float offZ = ally.policy.mirror_offset_z.load(std::memory_order_relaxed);
 
         if (ui->Checkbox("Direct Copy Position (Glue to Host)", &copyPos)) {
-            g_cfg.mirror_copy_pos.store(copyPos, std::memory_order_relaxed);
+            ally.policy.mirror_copy_pos.store(copyPos, std::memory_order_relaxed);
         }
         ui->SameLine(0.0f, 12.0f * uiScale);
         if (ui->Checkbox("Copy Rotation", &copyRot)) {
-            g_cfg.mirror_copy_rot.store(copyRot, std::memory_order_relaxed);
+            ally.policy.mirror_copy_rot.store(copyRot, std::memory_order_relaxed);
         }
         if (ui->Checkbox("Sync Slinger Ammo", &syncSlg)) {
-            g_cfg.mirror_sync_slinger.store(syncSlg, std::memory_order_relaxed);
+            ally.policy.mirror_sync_slinger.store(syncSlg, std::memory_order_relaxed);
         }
         ui->SameLine(0.0f, 12.0f * uiScale);
         if (ui->Checkbox("Sync Emotes / Pose Sets", &syncEmo)) {
-            g_cfg.mirror_sync_emotes.store(syncEmo, std::memory_order_relaxed);
+            ally.policy.mirror_sync_emotes.store(syncEmo, std::memory_order_relaxed);
         }
         if (ui->Checkbox("Sync Items / Whetstone / Mantles (Zero Host Pouch Cost)", &syncItm)) {
-            g_cfg.mirror_sync_items.store(syncItm, std::memory_order_relaxed);
+            ally.policy.mirror_sync_items.store(syncItm, std::memory_order_relaxed);
         }
 
         ui->SetNextItemWidth(160.0f * uiScale);
         if (ui->SliderFloat("Pos Offset X (cm)", &offX, -300.0f, 300.0f, "%.0f")) {
-            g_cfg.mirror_offset_x.store(offX, std::memory_order_relaxed);
+            ally.policy.mirror_offset_x.store(offX, std::memory_order_relaxed);
         }
         ui->SameLine(0.0f, 8.0f * uiScale);
         if (ui->SmallButton("0###zero_off")) {
-            g_cfg.mirror_offset_x.store(0.0f, std::memory_order_relaxed);
-            g_cfg.mirror_offset_z.store(0.0f, std::memory_order_relaxed);
+            ally.policy.mirror_offset_x.store(0.0f, std::memory_order_relaxed);
+            ally.policy.mirror_offset_z.store(0.0f, std::memory_order_relaxed);
         }
         ui->SameLine(0.0f, 6.0f * uiScale);
         if (ui->SmallButton("+1.5m###side_off")) {
-            g_cfg.mirror_offset_x.store(150.0f, std::memory_order_relaxed);
-            g_cfg.mirror_offset_z.store(0.0f, std::memory_order_relaxed);
+            ally.policy.mirror_offset_x.store(150.0f, std::memory_order_relaxed);
+            ally.policy.mirror_offset_z.store(0.0f, std::memory_order_relaxed);
         }
 
         ui->SetNextItemWidth(160.0f * uiScale);
         if (ui->SliderFloat("Pos Offset Z (cm)", &offZ, -300.0f, 300.0f, "%.0f")) {
-            g_cfg.mirror_offset_z.store(offZ, std::memory_order_relaxed);
+            ally.policy.mirror_offset_z.store(offZ, std::memory_order_relaxed);
         }
     } else if (mode == kModeBasicMove) {
-        std::int32_t pat = g_cfg.basic_pattern.load(std::memory_order_relaxed);
+        std::int32_t pat = ally.policy.basic_pattern.load(std::memory_order_relaxed);
         static const char* const kPatterns[3] = {
             "Walk Toward Host (World XZ)",
             "Circle / Orbit (World XZ)",
@@ -288,24 +289,24 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         };
         ui->SetNextItemWidth(240.0f * uiScale);
         if (ui->Combo("Movement Pattern", &pat, kPatterns, 3)) {
-            g_cfg.basic_pattern.store(pat, std::memory_order_relaxed);
+            ally.policy.basic_pattern.store(pat, std::memory_order_relaxed);
         }
 
-        bool sprint = g_cfg.basic_sprint.load(std::memory_order_relaxed);
+        bool sprint = ally.policy.basic_sprint.load(std::memory_order_relaxed);
         if (ui->Checkbox("Hold Sprint (R1 / mVPad bit 5)", &sprint)) {
-            g_cfg.basic_sprint.store(sprint, std::memory_order_relaxed);
+            ally.policy.basic_sprint.store(sprint, std::memory_order_relaxed);
         }
 
         if (pat == kBasicManualStick) {
-            float mlx = g_cfg.manual_lx.load(std::memory_order_relaxed);
-            float mly = g_cfg.manual_ly.load(std::memory_order_relaxed);
+            float mlx = ally.policy.manual_lx.load(std::memory_order_relaxed);
+            float mly = ally.policy.manual_ly.load(std::memory_order_relaxed);
             ui->SetNextItemWidth(160.0f * uiScale);
             if (ui->SliderFloat("World Stick X", &mlx, -1.0f, 1.0f, "%.2f")) {
-                g_cfg.manual_lx.store(mlx, std::memory_order_relaxed);
+                ally.policy.manual_lx.store(mlx, std::memory_order_relaxed);
             }
             ui->SetNextItemWidth(160.0f * uiScale);
             if (ui->SliderFloat("World Stick Z", &mly, -1.0f, 1.0f, "%.2f")) {
-                g_cfg.manual_ly.store(mly, std::memory_order_relaxed);
+                ally.policy.manual_ly.store(mly, std::memory_order_relaxed);
             }
         }
     }
@@ -315,8 +316,8 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     ui->BeginDisabled(state != kStateActive);
     auto pulseBtn = [&](const char* label, std::int32_t bit, std::int32_t frames) {
         if (ui->Button(label, MhwOvlVec2{0.0f, 0.0f})) {
-            g_ally.req_pulse_frames.store(frames, std::memory_order_relaxed);
-            g_ally.req_pulse_bit.store(bit, std::memory_order_release);
+            ally.identity.req_pulse_frames.store(frames, std::memory_order_relaxed);
+            ally.identity.req_pulse_bit.store(bit, std::memory_order_release);
         }
     };
     pulseBtn("Roll (bit4)###p_roll", 4, 8);
@@ -379,7 +380,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
             if (ui->Button("Start Replay###rep_start", MhwOvlVec2{0.0f, 0.0f})) {
                 SetReplayOptions(g_ui_replay_speed, g_ui_replay_loop, g_ui_replay_align);
                 if (StartInputReplay(true)) {
-                    g_cfg.mode.store(kModeReplay, std::memory_order_relaxed);
+                    ally.policy.mode.store(kModeReplay, std::memory_order_relaxed);
                     std::snprintf(g_ui_rec_msg, sizeof(g_ui_rec_msg), "Replay started.");
                 }
             }
@@ -440,7 +441,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     // ---- Independent Control Profile (Shadow Save) ----
     if (ui->CollapsingHeader("Independent Control Profile (Shadow Save)###sec_ctrl", kMhwOvlTreeNodeNone)) {
         MhwAllyControlProfile prof{};
-        GetAllyControlProfile(prof);
+        ally.inventory.GetControlProfile(prof);
         bool profChanged = false;
 
         bool ovr = (prof.overrideEnabled != 0U);
@@ -524,7 +525,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->EndDisabled();
 
         if (profChanged) {
-            SetAllyControlProfile(prof);
+            ally.inventory.SetControlProfile(prof);
         }
     }
 
@@ -543,7 +544,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->SameLine(0.0f, 8.0f * uiScale);
         ui->BeginDisabled(state != kStateActive);
         if (ui->SmallButton("Apply Meal Now###apply_meal")) {
-            g_ally.req_apply_meal.store(true, std::memory_order_release);
+            ally.identity.req_apply_meal.store(true, std::memory_order_release);
         }
         ui->EndDisabled();
 
@@ -622,8 +623,8 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         }
         ui->SameLine(0.0f, 8.0f * uiScale);
         if (ui->SmallButton("Reset###ld_rst")) {
-            ClearAllyLoadoutSpec();
-            GetAllyLoadoutSpec(loadoutSpec);
+            ally.inventory.ClearLoadoutSpec();
+            ally.inventory.GetLoadoutSpec(loadoutSpec);
             specChanged = false;
         }
 
@@ -687,68 +688,68 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         }
 
         if (specChanged) {
-            SetAllyLoadoutSpec(loadoutSpec);
+            ally.inventory.SetLoadoutSpec(loadoutSpec);
         }
     }
 
     // ---- Combat Gates & Interaction Policy ----
     ui->SeparatorText("Combat Gates & Interaction Policy");
-    bool hs  = g_cfg.enable_hitstop.load(std::memory_order_relaxed);
-    bool dmg = g_cfg.enable_online_dmg_auth.load(std::memory_order_relaxed);
-    bool hb  = g_cfg.enable_hurtbox.load(std::memory_order_relaxed);
-    bool hp  = g_cfg.keep_hp_full.load(std::memory_order_relaxed);
-    bool rev = g_cfg.auto_revive.load(std::memory_order_relaxed);
+    bool hs  = ally.policy.enable_hitstop.load(std::memory_order_relaxed);
+    bool dmg = g_engine_cfg.enable_online_dmg_auth.load(std::memory_order_relaxed);
+    bool hb  = ally.policy.enable_hurtbox.load(std::memory_order_relaxed);
+    bool hp  = ally.policy.keep_hp_full.load(std::memory_order_relaxed);
+    bool rev = ally.policy.auto_revive.load(std::memory_order_relaxed);
     if (ui->Checkbox("Enable Authentic Ally Hitstop (0x142035720)", &hs)) {
-        g_cfg.enable_hitstop.store(hs, std::memory_order_relaxed);
+        ally.policy.enable_hitstop.store(hs, std::memory_order_relaxed);
     }
     if (ui->Checkbox("Allow Local Damage in Online Solo Lobby (0x1402C48B0)", &dmg)) {
-        g_cfg.enable_online_dmg_auth.store(dmg, std::memory_order_relaxed);
+        g_engine_cfg.enable_online_dmg_auth.store(dmg, std::memory_order_relaxed);
     }
     if (ui->Checkbox("Enable Ally Hurtbox (Take Hits / Barrel Bombs)", &hb)) {
-        g_cfg.enable_hurtbox.store(hb, std::memory_order_relaxed);
+        ally.policy.enable_hurtbox.store(hb, std::memory_order_relaxed);
     }
     if (ui->Checkbox("Keep Ally HP Full (Prevent Carting)", &hp)) {
-        g_cfg.keep_hp_full.store(hp, std::memory_order_relaxed);
+        ally.policy.keep_hp_full.store(hp, std::memory_order_relaxed);
     }
     if (ui->Checkbox("Auto-Revive Ally on Faint (3s Delay)", &rev)) {
-        g_cfg.auto_revive.store(rev, std::memory_order_relaxed);
+        ally.policy.auto_revive.store(rev, std::memory_order_relaxed);
     }
 
-    bool vpouch = g_cfg.use_virtual_pouch.load(std::memory_order_relaxed);
+    bool vpouch = ally.policy.use_virtual_pouch.load(std::memory_order_relaxed);
     if (ui->Checkbox("Independent Ally Virtual Pouch (Zero Host Cost)", &vpouch)) {
-        g_cfg.use_virtual_pouch.store(vpouch, std::memory_order_relaxed);
+        ally.policy.use_virtual_pouch.store(vpouch, std::memory_order_relaxed);
     }
     ui->SameLine(0.0f, 8.0f * uiScale);
     ui->BeginDisabled(state != kStateActive);
     if (ui->SmallButton("Refill Pouch###refill_pouch")) {
-        g_ally.req_refill_pouch.store(true, std::memory_order_release);
+        ally.identity.req_refill_pouch.store(true, std::memory_order_release);
     }
     ui->EndDisabled();
 
-    bool autoSh = g_cfg.allow_auto_sheathe.load(std::memory_order_relaxed);
+    bool autoSh = ally.policy.allow_auto_sheathe.load(std::memory_order_relaxed);
     if (ui->Checkbox("Allow Auto-Sheathe (Non-Mirror Modes)", &autoSh)) {
-        g_cfg.allow_auto_sheathe.store(autoSh, std::memory_order_relaxed);
+        ally.policy.allow_auto_sheathe.store(autoSh, std::memory_order_relaxed);
     }
 
-    bool indAggro = g_cfg.enable_independent_aggro.load(std::memory_order_relaxed);
+    bool indAggro = ally.policy.enable_independent_aggro.load(std::memory_order_relaxed);
     if (ui->Checkbox("Independent Combat Aggro (Non-Mirror msg 0x16)", &indAggro)) {
-        g_cfg.enable_independent_aggro.store(indAggro, std::memory_order_relaxed);
+        ally.policy.enable_independent_aggro.store(indAggro, std::memory_order_relaxed);
     }
-    bool aimRay = g_cfg.enable_engine_aim_raycast.load(std::memory_order_relaxed);
+    bool aimRay = ally.policy.enable_engine_aim_raycast.load(std::memory_order_relaxed);
     if (ui->Checkbox("Real Engine 3D Aim Raycast (sCollision)", &aimRay)) {
-        g_cfg.enable_engine_aim_raycast.store(aimRay, std::memory_order_relaxed);
+        ally.policy.enable_engine_aim_raycast.store(aimRay, std::memory_order_relaxed);
     }
-    bool farcaster = g_cfg.enable_farcaster_warp.load(std::memory_order_relaxed);
+    bool farcaster = ally.policy.enable_farcaster_warp.load(std::memory_order_relaxed);
     if (ui->Checkbox("Allow Ally Local Farcaster Camp Warp", &farcaster)) {
-        g_cfg.enable_farcaster_warp.store(farcaster, std::memory_order_relaxed);
+        ally.policy.enable_farcaster_warp.store(farcaster, std::memory_order_relaxed);
     }
 
-    bool sceneInt = g_cfg.enable_scene_interact.load(std::memory_order_relaxed);
+    bool sceneInt = ally.policy.enable_scene_interact.load(std::memory_order_relaxed);
     if (ui->Checkbox("Enable Scene Interaction (Safe Whitelist)", &sceneInt)) {
-        g_cfg.enable_scene_interact.store(sceneInt, std::memory_order_relaxed);
+        ally.policy.enable_scene_interact.store(sceneInt, std::memory_order_relaxed);
     }
     if (sceneInt) {
-        std::uint32_t mask = g_cfg.interact_allow_mask.load(std::memory_order_relaxed);
+        std::uint32_t mask = ally.policy.interact_allow_mask.load(std::memory_order_relaxed);
         bool maskChanged = false;
         ui->Indent(18.0f * uiScale);
         maskChanged |= ui->CheckboxFlags("Gather###im_g", &mask, MHW_ALLY_INTERACT_MASK_GATHER);
@@ -764,16 +765,16 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         maskChanged |= ui->CheckboxFlags("Wedge Beetle###im_wb", &mask, MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE);
         ui->Unindent(18.0f * uiScale);
         if (maskChanged) {
-            g_cfg.interact_allow_mask.store(mask, std::memory_order_relaxed);
+            ally.policy.interact_allow_mask.store(mask, std::memory_order_relaxed);
         }
     }
 
-    bool traceMisses = g_cfg.trace_mp_misses.load(std::memory_order_relaxed);
+    bool traceMisses = g_engine_cfg.trace_mp_misses.load(std::memory_order_relaxed);
     if (ui->Checkbox("Trace Blocked MainPlayer Gates (Log)", &traceMisses)) {
         if (traceMisses) {
             ResetMpMissTracer();
         }
-        g_cfg.trace_mp_misses.store(traceMisses, std::memory_order_relaxed);
+        g_engine_cfg.trace_mp_misses.store(traceMisses, std::memory_order_relaxed);
     }
 
     // ---- Expanded Live Telemetry (Observation Snapshot + Atomics) ----
@@ -788,8 +789,8 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->TableNextRow(0.0f);
         ui->TableNextColumn(); ui->TextDisabled("Unit / Ctrl");
         std::snprintf(buf, sizeof(buf), "uPlayer=%p  PlMaster=%p  Seq=%llu",
-                      g_ally.player.load(std::memory_order_relaxed),
-                      g_ally.ctrl.load(std::memory_order_relaxed),
+                      ally.identity.player.load(std::memory_order_relaxed),
+                      ally.identity.ctrl.load(std::memory_order_relaxed),
                       static_cast<unsigned long long>(hasObs ? obs.frameSeq : 0ULL));
         ui->TableNextColumn(); ui->Text(buf);
 
@@ -801,9 +802,9 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
                           obs.self.stamina, obs.self.runtimeMaxStamina);
         } else {
             std::snprintf(buf, sizeof(buf), "(%.1f, %.1f, %.1f)",
-                          g_ally.last_pos_x.load(std::memory_order_relaxed),
-                          g_ally.last_pos_y.load(std::memory_order_relaxed),
-                          g_ally.last_pos_z.load(std::memory_order_relaxed));
+                          ally.telemetry.last_pos_x.load(std::memory_order_relaxed),
+                          ally.telemetry.last_pos_y.load(std::memory_order_relaxed),
+                          ally.telemetry.last_pos_z.load(std::memory_order_relaxed));
         }
         ui->TableNextColumn(); ui->Text(buf);
 
@@ -814,14 +815,14 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
                           obs.self.hp, obs.self.maxHp,
                           obs.self.actionSet, obs.self.actionId,
                           obs.self.motionFrame, obs.self.motionFrameMax,
-                          static_cast<unsigned long long>(g_ally.trans_ticks.load(std::memory_order_relaxed)));
+                          static_cast<unsigned long long>(ally.telemetry.trans_ticks.load(std::memory_order_relaxed)));
         } else {
             std::snprintf(buf, sizeof(buf), "%.0f / %.0f  |  Act=%d:%d  |  Trans=%llu",
-                          g_ally.last_hp.load(std::memory_order_relaxed),
-                          g_ally.last_max_hp.load(std::memory_order_relaxed),
-                          g_ally.last_action_set.load(std::memory_order_relaxed),
-                          g_ally.last_action_id.load(std::memory_order_relaxed),
-                          static_cast<unsigned long long>(g_ally.trans_ticks.load(std::memory_order_relaxed)));
+                          ally.telemetry.last_hp.load(std::memory_order_relaxed),
+                          ally.telemetry.last_max_hp.load(std::memory_order_relaxed),
+                          ally.telemetry.last_action_set.load(std::memory_order_relaxed),
+                          ally.telemetry.last_action_id.load(std::memory_order_relaxed),
+                          static_cast<unsigned long long>(ally.telemetry.trans_ticks.load(std::memory_order_relaxed)));
         }
         ui->TableNextColumn(); ui->Text(buf);
 
@@ -875,60 +876,60 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->TableNextColumn(); ui->TextDisabled("Combat / Sim");
         std::snprintf(buf, sizeof(buf), "Tgts=%u  Aggro=%llu  Ray=%llu  |  HS=%llu  DmgAuth=%llu",
                       static_cast<unsigned>(hasObs ? obs.self.combatTargetCount : 0U),
-                      static_cast<unsigned long long>(g_ally.independent_aggro_syncs.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.aim_raycasts.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.hitstop_triggers.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.dmg_auth_allows.load(std::memory_order_relaxed)));
+                      static_cast<unsigned long long>(ally.telemetry.independent_aggro_syncs.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.aim_raycasts.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.hitstop_triggers.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.dmg_auth_allows.load(std::memory_order_relaxed)));
         ui->TableNextColumn(); ui->Text(buf);
 
         ui->TableNextRow(0.0f);
         ui->TableNextColumn(); ui->TextDisabled("Hits / Sync");
-        const std::uint32_t slId  = g_ally.last_slinger_id.load(std::memory_order_relaxed);
-        const std::uint32_t slCnt = g_ally.last_slinger_cnt.load(std::memory_order_relaxed);
+        const std::uint32_t slId  = ally.telemetry.last_slinger_id.load(std::memory_order_relaxed);
+        const std::uint32_t slCnt = ally.telemetry.last_slinger_cnt.load(std::memory_order_relaxed);
         if (slId < 0x1EU && slCnt > 0U) {
             std::snprintf(buf, sizeof(buf), "F0=%u Aim=%u Hits=%llu(%d) | Slg=#%u x%u | E=%llu I=%llu Rev=%llu",
-                          static_cast<unsigned>(g_ally.last_flags_8938.load(std::memory_order_relaxed) & 1U),
-                          static_cast<unsigned>((g_ally.last_flags_893c.load(std::memory_order_relaxed) >> 3) & 1U),
-                          static_cast<unsigned long long>(g_ally.dmg_react_count.load(std::memory_order_relaxed)),
-                          g_ally.last_dmg_react_id.load(std::memory_order_relaxed),
+                          static_cast<unsigned>(ally.telemetry.last_flags_8938.load(std::memory_order_relaxed) & 1U),
+                          static_cast<unsigned>((ally.telemetry.last_flags_893c.load(std::memory_order_relaxed) >> 3) & 1U),
+                          static_cast<unsigned long long>(ally.telemetry.dmg_react_count.load(std::memory_order_relaxed)),
+                          ally.telemetry.last_dmg_react_id.load(std::memory_order_relaxed),
                           static_cast<unsigned>(slId), static_cast<unsigned>(slCnt),
-                          static_cast<unsigned long long>(g_ally.emote_syncs.load(std::memory_order_relaxed)),
-                          static_cast<unsigned long long>(g_ally.item_syncs.load(std::memory_order_relaxed)),
-                          static_cast<unsigned long long>(g_ally.revive_count.load(std::memory_order_relaxed)));
+                          static_cast<unsigned long long>(ally.telemetry.emote_syncs.load(std::memory_order_relaxed)),
+                          static_cast<unsigned long long>(ally.telemetry.item_syncs.load(std::memory_order_relaxed)),
+                          static_cast<unsigned long long>(ally.telemetry.revive_count.load(std::memory_order_relaxed)));
         } else {
             std::snprintf(buf, sizeof(buf), "F0=%u Aim=%u Hits=%llu(%d) | Slg=Empty | E=%llu I=%llu Rev=%llu",
-                          static_cast<unsigned>(g_ally.last_flags_8938.load(std::memory_order_relaxed) & 1U),
-                          static_cast<unsigned>((g_ally.last_flags_893c.load(std::memory_order_relaxed) >> 3) & 1U),
-                          static_cast<unsigned long long>(g_ally.dmg_react_count.load(std::memory_order_relaxed)),
-                          g_ally.last_dmg_react_id.load(std::memory_order_relaxed),
-                          static_cast<unsigned long long>(g_ally.emote_syncs.load(std::memory_order_relaxed)),
-                          static_cast<unsigned long long>(g_ally.item_syncs.load(std::memory_order_relaxed)),
-                          static_cast<unsigned long long>(g_ally.revive_count.load(std::memory_order_relaxed)));
+                          static_cast<unsigned>(ally.telemetry.last_flags_8938.load(std::memory_order_relaxed) & 1U),
+                          static_cast<unsigned>((ally.telemetry.last_flags_893c.load(std::memory_order_relaxed) >> 3) & 1U),
+                          static_cast<unsigned long long>(ally.telemetry.dmg_react_count.load(std::memory_order_relaxed)),
+                          ally.telemetry.last_dmg_react_id.load(std::memory_order_relaxed),
+                          static_cast<unsigned long long>(ally.telemetry.emote_syncs.load(std::memory_order_relaxed)),
+                          static_cast<unsigned long long>(ally.telemetry.item_syncs.load(std::memory_order_relaxed)),
+                          static_cast<unsigned long long>(ally.telemetry.revive_count.load(std::memory_order_relaxed)));
         }
         ui->TableNextColumn(); ui->Text(buf);
 
         ui->TableNextRow(0.0f);
         ui->TableNextColumn(); ui->TextDisabled("Pouch / v0.4");
         std::snprintf(buf, sizeof(buf), "Slots=%u Used=%llu Crafts=%llu WR=%llu Meals=%llu API=%llu ShSave=%llu",
-                      static_cast<unsigned>(g_ally.pouch_slot_count.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.pouch_consumes.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.craft_syncs.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.wide_range_heals.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.meal_applies.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.api_callbacks.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.shadow_save_hits.load(std::memory_order_relaxed)));
+                      static_cast<unsigned>(ally.inventory.pouch.SlotCount()),
+                      static_cast<unsigned long long>(ally.inventory.pouch.ConsumeCount()),
+                      static_cast<unsigned long long>(ally.telemetry.craft_syncs.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.wide_range_heals.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.meal_applies.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.api_callbacks.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.shadow_save_hits.load(std::memory_order_relaxed)));
         ui->TableNextColumn(); ui->Text(buf);
 
         ui->TableNextRow(0.0f);
         ui->TableNextColumn(); ui->TextDisabled("Interact");
         std::snprintf(buf, sizeof(buf), "%s | Pick=%llu Crv=%llu WD=%llu Camp=%llu Btl=%llu Far=%llu",
-                      InteractKindName(g_ally.last_interact_kind.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.scene_pickups.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.scene_carves.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.scene_wingdrake_rides.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.scene_camp_wingdrakes.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.scene_wedge_beetles.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.scene_farcaster_warps.load(std::memory_order_relaxed)));
+                      InteractKindName(ally.telemetry.last_interact_kind.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.scene_pickups.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.scene_carves.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.scene_wingdrake_rides.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.scene_camp_wingdrakes.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.scene_wedge_beetles.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.scene_farcaster_warps.load(std::memory_order_relaxed)));
         ui->TableNextColumn(); ui->Text(buf);
 
         ui->TableNextRow(0.0f);
@@ -964,11 +965,11 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->TableNextRow(0.0f);
         ui->TableNextColumn(); ui->TextDisabled("mVPad / Gates");
         std::snprintf(buf, sizeof(buf), "Bits=0x%012llX  L=(%.2f, %.2f)  Mash=%llu  Misses=%llu",
-                      static_cast<unsigned long long>(g_ally.last_vpad_bits.load(std::memory_order_relaxed)),
-                      g_ally.last_vpad_lx.load(std::memory_order_relaxed),
-                      g_ally.last_vpad_ly.load(std::memory_order_relaxed),
-                      static_cast<unsigned long long>(g_ally.mash_pulses.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_ally.mp_trace_hits.load(std::memory_order_relaxed)));
+                      static_cast<unsigned long long>(ally.telemetry.last_vpad_bits.load(std::memory_order_relaxed)),
+                      ally.telemetry.last_vpad_lx.load(std::memory_order_relaxed),
+                      ally.telemetry.last_vpad_ly.load(std::memory_order_relaxed),
+                      static_cast<unsigned long long>(ally.telemetry.mash_pulses.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(g_engine_telemetry.mp_trace_hits.load(std::memory_order_relaxed)));
         ui->TableNextColumn(); ui->Text(buf);
 
         ui->EndTable();

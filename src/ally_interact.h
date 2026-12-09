@@ -11,6 +11,7 @@
 namespace mhw_ally {
 
 struct AllyFrameInput;
+struct LocalPlayerContext;
 
 enum AllyInteractKind : std::int32_t {
     kInteractNone          = 0,
@@ -22,15 +23,15 @@ enum AllyInteractKind : std::int32_t {
 };
 
 // Clear per-ally pickup/carve/camp-intro isolation tables (call on despawn / area change).
-void ResetAllyInteractState();
+void ResetAllyInteractState(LocalPlayerContext& ctx);
 
 // Clear per-ally gathering/slinger & carve quota tables without wiping area-scoped flags
 // (safe to call on replay restart so Ally gets a fresh quota for finite nodes).
-void ResetAllyInteractQuotas();
+void ResetAllyInteractQuotas(LocalPlayerContext& ctx);
 
-void PrepareAllyInteractFrame(void* ally, const AllyFrameInput* frameInput);
-void CaptureAllyActBtnCandidate(void* passiveObj, const float* pos3);
-void RunAllySActBtnMove(void* sActBtn, FnVoidPtr_t origMove);
+void PrepareAllyInteractFrame(LocalPlayerContext& ctx, void* ally, const AllyFrameInput* frameInput);
+void CaptureAllyActBtnCandidate(LocalPlayerContext& ctx, void* passiveObj, const float* pos3);
+void RunAllySActBtnMove(LocalPlayerContext& ctx, void* sActBtn, FnVoidPtr_t origMove);
 
 // Hook helpers called from game_hooks.cpp detours.
 // Bool handlers return true if the call was handled/suppressed for ally (caller must NOT call original).
@@ -43,19 +44,20 @@ bool HandleAllyCancelSlot1(void* btnMsg);
 void OnSActBtnUnregister(void* passiveObj);
 
 // Camp Wingdrake (cYokuryuWarp::onEnter 0x140EF6FB0) host gm+0xD10 isolation helpers.
-bool BeginAllyYokuryuWarpOnEnter(void* transObj, void*& outGm, std::uint8_t& outSavedD10);
-void EndAllyYokuryuWarpOnEnter(void* gm, std::uint8_t savedD10, bool didSwap);
+bool BeginAllyYokuryuWarpOnEnter(void* transObj, LocalPlayerContext*& outCtx, void*& outGm, std::uint8_t& outSavedD10);
+void EndAllyYokuryuWarpOnEnter(LocalPlayerContext* ctx, void* gm, std::uint8_t savedD10, bool didSwap);
 
 struct AllyYokuryuWarpScope {
+    LocalPlayerContext* ctx = nullptr;
     void*        gm      = nullptr;
     std::uint8_t saved   = 0U;
     bool         swapped = false;
 
     explicit AllyYokuryuWarpScope(void* transObj) {
-        swapped = BeginAllyYokuryuWarpOnEnter(transObj, gm, saved);
+        swapped = BeginAllyYokuryuWarpOnEnter(transObj, ctx, gm, saved);
     }
     ~AllyYokuryuWarpScope() {
-        EndAllyYokuryuWarpOnEnter(gm, saved, swapped);
+        EndAllyYokuryuWarpOnEnter(ctx, gm, saved, swapped);
     }
 
     AllyYokuryuWarpScope(const AllyYokuryuWarpScope&) = delete;

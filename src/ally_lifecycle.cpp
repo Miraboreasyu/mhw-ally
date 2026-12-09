@@ -16,7 +16,6 @@
 namespace mhw_ally {
 namespace {
 
-std::uint64_t g_last_applied_revive_count = 0ULL;
 
 bool InitAllyPlMasterFilters(void* ctrl) {
     void* filterCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + 0x1028U;
@@ -69,20 +68,20 @@ void KillAllyCameraAndDummy(void* ctrl, void* cam, void* preReadDummy = nullptr)
     }
 }
 
-void AbortPlMasterUpgrade(void* pl, void* ctrl, const char* why) {
+void AbortPlMasterUpgrade(LocalPlayerContext& ctx, void* pl, void* ctrl, const char* why) {
     Logf("[ALLY] UpgradeAllyToPlMaster aborted: %s (pl=%p, ctrl=%p).", why, pl, ctrl);
-    void* cam = g_ally.cam.exchange(nullptr, std::memory_order_acq_rel);
+    void* cam = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
     void* dummyParent = ctrl ? CRefAt<void*>(ctrl, kOffPlMasterCamCtrl + kOffPlCamCtrlDummyParent) : nullptr;
     if (pl) {
         RefAt<void*>(pl, kOffUPlayerHmCtrl)    = nullptr;
         RefAt<void*>(pl, kOffUPlayerHmCtrlDup) = nullptr;
     }
-    g_ally.ctrl.store(nullptr, std::memory_order_release);
+    ctx.identity.ctrl.store(nullptr, std::memory_order_release);
     if (ctrl) {
         DestroyPlMasterWithSTimeGuard(ctrl);
     }
     KillAllyCameraAndDummy(nullptr, cam, dummyParent);
-    g_ally.req_despawn.store(true, std::memory_order_release);
+    ctx.identity.req_despawn.store(true, std::memory_order_release);
 }
 
 void FreePlMasterRawMem(void* mem) {
@@ -96,52 +95,53 @@ void FreePlMasterRawMem(void* mem) {
     }
 }
 
-void RecordPendingDtor(void* pl, void* ctrl) {
+void RecordPendingDtor(LocalPlayerContext& ctx, void* pl, void* ctrl) {
     if (!pl || !ctrl) return;
     // Prefer an empty slot; fall back to any slot whose unit is no longer live.
     for (std::size_t i = 0; i < kMaxPendingDtors; ++i) {
-        if (g_ally.pending_dtors[i].ctrl.load(std::memory_order_acquire) == nullptr) {
-            g_ally.pending_dtors[i].pl.store(pl, std::memory_order_release);
-            g_ally.pending_dtors[i].ctrl.store(ctrl, std::memory_order_release);
+        if (ctx.identity.pending_dtors[i].ctrl.load(std::memory_order_acquire) == nullptr) {
+            ctx.identity.pending_dtors[i].pl.store(pl, std::memory_order_release);
+            ctx.identity.pending_dtors[i].ctrl.store(ctrl, std::memory_order_release);
             return;
         }
     }
     for (std::size_t i = 0; i < kMaxPendingDtors; ++i) {
-        void* oldPl = g_ally.pending_dtors[i].pl.load(std::memory_order_acquire);
+        void* oldPl = ctx.identity.pending_dtors[i].pl.load(std::memory_order_acquire);
         if (!oldPl || !IsUnitLive(oldPl)) {
-            g_ally.pending_dtors[i].pl.store(pl, std::memory_order_release);
-            g_ally.pending_dtors[i].ctrl.store(ctrl, std::memory_order_release);
+            ctx.identity.pending_dtors[i].pl.store(pl, std::memory_order_release);
+            ctx.identity.pending_dtors[i].ctrl.store(ctrl, std::memory_order_release);
             return;
         }
     }
-    g_ally.pending_dtors[0].pl.store(pl, std::memory_order_release);
-    g_ally.pending_dtors[0].ctrl.store(ctrl, std::memory_order_release);
+    ctx.identity.pending_dtors[0].pl.store(pl, std::memory_order_release);
+    ctx.identity.pending_dtors[0].ctrl.store(ctrl, std::memory_order_release);
 }
 
-void ResetAllyLocalState() {
-    SetMoveLine10Serial(false);
-    ClearAllyMoveFlag();
-    g_ally_pouch.Clear();
-    ResetAllyInteractState();
-    g_ally.ticket_wait_frames = 0;
-    g_ally.spawn_area_id = -1;
-    g_ally.active_pulse_bit = -1;
-    g_ally.active_pulse_rem = 0;
-    g_ally.dead_elapsed_sec = 0.0f;
-    g_ally.prev_dmg_react_id = 0;
-    g_ally.virtual_pad = {};
-    g_ally.prev_host_slinger_id = 0xFFFFFFFFU;
-    g_ally.prev_host_slinger_cnt = 0U;
-    g_ally.ally_has_picked_slinger = false;
-    g_ally.ally_used_gm063_intro = false;
-    g_ally.prev_ally_wingdrake = false;
-    g_ally.req_apply_meal.store(false, std::memory_order_relaxed);
-    g_last_applied_revive_count = 0ULL;
-    g_ally.pending_mirror_item_id = 0U;
-    g_ally.pending_mirror_item_shortcut = 0U;
-    g_ally.pending_mirror_item_frames = 0;
+void ResetAllyLocalState(LocalPlayerContext& ctx) {
+    RefreshMoveLine10Serial();
+    if (CurrentMoveSimContext() == &ctx) ClearMoveSimContext();
+    ctx.inventory.pouch.Clear();
+    ResetAllyInteractState(ctx);
+    ctx.identity.ticket_wait_frames = 0;
+    ctx.identity.spawn_area_id = -1;
+    ctx.identity.member_idx = -1;
+    ctx.input.active_pulse_bit = -1;
+    ctx.input.active_pulse_rem = 0;
+    ctx.identity.dead_elapsed_sec = 0.0f;
+    ctx.identity.prev_dmg_react_id = 0;
+    ctx.input.virtual_pad = {};
+    ctx.policy.prev_host_slinger_id = 0xFFFFFFFFU;
+    ctx.policy.prev_host_slinger_cnt = 0U;
+    ctx.interact.has_picked_slinger = false;
+    ctx.interact.used_gm063_intro = false;
+    ctx.interact.prev_wingdrake = false;
+    ctx.identity.req_apply_meal.store(false, std::memory_order_relaxed);
+    ctx.identity.last_applied_revive_count = 0ULL;
+    ctx.policy.pending_mirror_item_id = 0U;
+    ctx.policy.pending_mirror_item_shortcut = 0U;
+    ctx.policy.pending_mirror_item_frames = 0;
     ResetMpMissTracer();
-    ResetAllyTelemetry();
+    ctx.ResetTelemetry();
 }
 
 void RegisterAllyTransFilter(void* ctrl) {
@@ -435,12 +435,12 @@ void ApplyCustomSpecToCreateInfo(void* ci, const MhwAllyLoadoutSpec& spec) {
          static_cast<unsigned>(CRefAt<std::uint32_t>(ci, kOffCreateInfoWpId)));
 }
 
-void BuildAllyCreateInfoForSpawn(void* outCreateInfo, const void* hostCreateInfo) {
+void BuildAllyCreateInfoForSpawn(LocalPlayerContext& ctx, void* outCreateInfo, const void* hostCreateInfo) {
     EngineFn<FnVoidPtr_t>(g_base, kRvaFnCreateInfoCtor)(outCreateInfo);
     EngineFn<FnCreateInfoCopyFrom_t>(g_base, kRvaFnCreateInfoCopyFrom)(outCreateInfo, hostCreateInfo);
 
     MhwAllyLoadoutSpec spec{};
-    GetAllyLoadoutSpec(spec);
+    ctx.inventory.GetLoadoutSpec(spec);
     if (spec.loadoutMode == MHW_ALLY_LOADOUT_MODE_HOST_MYSET) {
         if (void* sUserData = ReadGlobalPtr(g_base, kRvaGlobalSUserData)) {
             if (void* save = EngineFn<FnSUserDataGetSave_t>(g_base, kRvaFnSUserDataGetSave)(sUserData)) {
@@ -454,7 +454,7 @@ void BuildAllyCreateInfoForSpawn(void* outCreateInfo, const void* hostCreateInfo
 
 } // namespace
 
-void ApplyAllyMealBuffs(void* sPl, void* pl) {
+void ApplyAllyMealBuffs(LocalPlayerContext& ctx, void* sPl, void* pl) {
     if (!pl || !IsUnitLive(pl)) return;
     if (!sPl) {
         InitAllyFatalisStats(pl);
@@ -462,14 +462,14 @@ void ApplyAllyMealBuffs(void* sPl, void* pl) {
     }
 
     void* allyKitchen = EngineFn<FnSPlayerGetKitchenEffect_t>(
-        g_base, kRvaFnSPlayerGetKitchenEffect)(sPl, kAllyFakeSteamId);
+        g_base, kRvaFnSPlayerGetKitchenEffect)(sPl, ctx.identity.synthetic_steam_id);
     if (!allyKitchen) {
         InitAllyFatalisStats(pl);
         return;
     }
 
     MhwAllyLoadoutSpec spec{};
-    GetAllyLoadoutSpec(spec);
+    ctx.inventory.GetLoadoutSpec(spec);
     const MhwAllyMealSpec& meal = spec.meal;
 
     auto* kitchenBytes = reinterpret_cast<std::uint8_t*>(allyKitchen);
@@ -574,7 +574,7 @@ void ApplyAllyMealBuffs(void* sPl, void* pl) {
     // Fatalis Legend 4pc runs AFTER meal so 200/200 HP/Stam takes precedence while keeping
     // Meal Attack/Defense/ElemRes Up & Felyne skills intact.
     InitAllyFatalisStats(pl);
-    g_ally.meal_applies.fetch_add(1, std::memory_order_relaxed);
+    ctx.telemetry.meal_applies.fetch_add(1, std::memory_order_relaxed);
     Logf("[MEAL ] Applied ally meal (mode=%u, hpLv=%u, stamLv=%u, atkLv=%u, elemLv=%u, defLv=%u, sk=%d/%d/%d).",
          static_cast<unsigned>(meal.mealMode),
          static_cast<unsigned>(CRefAt<std::uint32_t>(allyKitchen, 0x08U)),
@@ -587,19 +587,27 @@ void ApplyAllyMealBuffs(void* sPl, void* pl) {
          CRefAt<std::int32_t>(allyKitchen, 0x24U));
 }
 
-void SetMoveLine10Serial(bool serial) {
+static void SetMoveLine10Serial(bool serial) {
     void* sUnit = ReadGlobalPtr(g_base, kRvaGlobalSMhUnit);
     if (!sUnit) return;
     std::uint32_t& attr = RefAt<std::uint32_t>(sUnit, kOffSMhUnitMoveLine10Attr);
     if (serial) {
         if ((attr & 1U) != 0U) {
-            g_ally.saved_line10_mt_bit = true;
+            g_saved_line10_mt_bit = true;
             attr &= ~1U;
         }
-    } else if (g_ally.saved_line10_mt_bit) {
+    } else if (g_saved_line10_mt_bit) {
         attr |= 1U;
-        g_ally.saved_line10_mt_bit = false;
+        g_saved_line10_mt_bit = false;
     }
+}
+
+void RefreshMoveLine10Serial() {
+    SetMoveLine10Serial(g_players.AnyNonIdleAlly());
+}
+
+void RestoreMoveLine10Threading() {
+    SetMoveLine10Serial(false);
 }
 
 void SnapAllyCameraImmediate(void* ally, void* cam, float pitchDeg, float yawDeg) {
@@ -649,20 +657,19 @@ void SnapAllyCameraImmediate(void* ally, void* cam, float pitchDeg, float yawDeg
             bx + fx * 300.0f, by + fy * 300.0f, bz + fz * 300.0f, 0.0f);
 }
 
-void DespawnAllyMainThread(const char* reason) {
-    void* pl   = g_ally.player.exchange(nullptr, std::memory_order_acq_rel);
-    void* ctrl = g_ally.ctrl.exchange(nullptr, std::memory_order_acq_rel);
-    void* cam  = g_ally.cam.exchange(nullptr, std::memory_order_acq_rel);
-    ResetAllyLocalState();
-
-    const int32_t prevState = g_ally.state.exchange(kStateIdle, std::memory_order_acq_rel);
+void DespawnAllyMainThread(LocalPlayerContext& ctx, const char* reason) {
+    void* pl   = ctx.identity.player.exchange(nullptr, std::memory_order_acq_rel);
+    void* ctrl = ctx.identity.ctrl.exchange(nullptr, std::memory_order_acq_rel);
+    void* cam  = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
+    const int32_t prevState = ctx.identity.state.exchange(kStateIdle, std::memory_order_acq_rel);
+    ResetAllyLocalState(ctx);
 
     // Keep g_allyPlMasterVft attached so uPlayer::~uPlayer invokes Detour_AllyPlMasterDtor
     // (vft[0]) and suppresses sTime::killEffects on the host's global sTime singleton.
     if (pl && IsUnitLive(pl)) {
         void* dummyParent = ctrl ? CRefAt<void*>(ctrl, kOffPlMasterCamCtrl + kOffPlCamCtrlDummyParent) : nullptr;
         if (ctrl) {
-            RecordPendingDtor(pl, ctrl);
+            RecordPendingDtor(ctx, pl, ctrl);
         }
         if (void* sUnit = ReadGlobalPtr(g_base, kRvaGlobalSMhUnit)) {
             EngineFn<FnSMhUnitKill_t>(g_base, kRvaFnSMhUnitKill)(sUnit, pl);
@@ -674,26 +681,26 @@ void DespawnAllyMainThread(const char* reason) {
 
     if (prevState != kStateIdle) {
         if (void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer)) {
-            EngineFn<FnSPlayerRemoveSlot_t>(g_base, kRvaFnSPlayerRemoveSlot)(sPl, kAllyFakeSteamId);
+            EngineFn<FnSPlayerRemoveSlot_t>(g_base, kRvaFnSPlayerRemoveSlot)(sPl, ctx.identity.synthetic_steam_id);
             EngineFn<FnSPlayerRebuildList_t>(g_base, kRvaFnSPlayerRebuildGlobalList)(sPl);
         }
         Logf("[ALLY] Despawned ally (reason=%s, prevState=%d, pl=%p).", reason, prevState, pl);
     }
 }
 
-void RestoreAllyVtableForUnload() {
-    void** origVft = g_ally.orig_vft.load(std::memory_order_acquire);
+void RestoreAllyVtableForUnload(LocalPlayerContext& ctx) {
+    void** origVft = ctx.identity.orig_vft.load(std::memory_order_acquire);
     if (!origVft) return;
     auto restorePair = [&](void* pl, void* ctrl) {
         if (ctrl && pl && IsUnitLive(pl) && CRefAt<void*>(pl, kOffUPlayerHmCtrl) == ctrl) {
             RefAt<void**>(ctrl, 0) = origVft;
         }
     };
-    restorePair(g_ally.player.load(std::memory_order_acquire),
-                g_ally.ctrl.load(std::memory_order_acquire));
+    restorePair(ctx.identity.player.load(std::memory_order_acquire),
+                ctx.identity.ctrl.load(std::memory_order_acquire));
     for (std::size_t i = 0; i < kMaxPendingDtors; ++i) {
-        restorePair(g_ally.pending_dtors[i].pl.load(std::memory_order_acquire),
-                    g_ally.pending_dtors[i].ctrl.load(std::memory_order_acquire));
+        restorePair(ctx.identity.pending_dtors[i].pl.load(std::memory_order_acquire),
+                    ctx.identity.pending_dtors[i].ctrl.load(std::memory_order_acquire));
     }
 }
 
@@ -713,85 +720,85 @@ void TeleportAllyToHost(void* ally, float offsetX, float offsetZ) {
     EngineFn<FnSPlayerSetPosRot_t>(g_base, kRvaFnSPlayerSetPosRot)(ally, pos, quat);
 }
 
-void TickAllyLifecyclePre(void* /*sPl*/) {
+static void TickOneAllyPre(LocalPlayerContext& ctx, void* /*sPl*/) {
     if (g_shutting_down.load(std::memory_order_acquire)) return;
-    if (g_ally.req_despawn.exchange(false, std::memory_order_acq_rel)) {
-        DespawnAllyMainThread("user_request");
+    if (ctx.identity.req_despawn.exchange(false, std::memory_order_acq_rel)) {
+        DespawnAllyMainThread(ctx, "user_request");
         return;
     }
-    if (g_ally.state.load(std::memory_order_acquire) != kStateIdle) {
+    if (ctx.identity.state.load(std::memory_order_acquire) != kStateIdle) {
         const std::uint32_t demoState = GetEventDemoState(g_base);
         const int32_t curArea = GetCurrentAreaId(g_base);
         if (demoState >= 2U) {
-            DespawnAllyMainThread("event_demo_start");
-        } else if (curArea <= 0 || (g_ally.spawn_area_id > 0 && curArea != g_ally.spawn_area_id)) {
-            DespawnAllyMainThread("area_changed");
+            DespawnAllyMainThread(ctx, "event_demo_start");
+        } else if (curArea <= 0 || (ctx.identity.spawn_area_id > 0 && curArea != ctx.identity.spawn_area_id)) {
+            DespawnAllyMainThread(ctx, "area_changed");
         }
     }
 }
 
-void TickAllyLifecyclePost(void* sPl) {
+static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
     if (!sPl || g_shutting_down.load(std::memory_order_acquire)) return;
 
-    const int32_t curState = g_ally.state.load(std::memory_order_acquire);
+    const int32_t curState = ctx.identity.state.load(std::memory_order_acquire);
     if (curState == kStateWaitingInit || curState == kStateActive) {
-        void* pl = g_ally.player.load(std::memory_order_acquire);
-        void* regPl = FindRegisteredPlayerBySteamId(sPl, kAllyFakeSteamId);
+        void* pl = ctx.identity.player.load(std::memory_order_acquire);
+        void* regPl = FindRegisteredPlayerBySteamId(sPl, ctx.identity.synthetic_steam_id);
         if (!pl || regPl != pl || !IsUnitLive(pl)) {
             Logf("[ALLY] Detected ally unit no longer live/registered (state=%d, pl=%p, reg=%p); resetting.",
                  curState, pl, regPl);
-            g_ally.player.store(nullptr, std::memory_order_release);
-            g_ally.ctrl.store(nullptr, std::memory_order_release);
-            void* deadCam = g_ally.cam.exchange(nullptr, std::memory_order_acq_rel);
+            ctx.identity.player.store(nullptr, std::memory_order_release);
+            ctx.identity.ctrl.store(nullptr, std::memory_order_release);
+            void* deadCam = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
             KillAllyCameraAndDummy(nullptr, deadCam, nullptr);
-            ResetAllyLocalState();
-            g_ally.state.store(kStateIdle, std::memory_order_release);
-            EngineFn<FnSPlayerRemoveSlot_t>(g_base, kRvaFnSPlayerRemoveSlot)(sPl, kAllyFakeSteamId);
+            ctx.identity.state.store(kStateIdle, std::memory_order_release);
+            ResetAllyLocalState(ctx);
+            EngineFn<FnSPlayerRemoveSlot_t>(g_base, kRvaFnSPlayerRemoveSlot)(sPl, ctx.identity.synthetic_steam_id);
             EngineFn<FnSPlayerRebuildList_t>(g_base, kRvaFnSPlayerRebuildGlobalList)(sPl);
         } else {
-            SetMoveLine10Serial(true);
+            RefreshMoveLine10Serial();
         }
     }
 
-    if (g_ally.req_refill_pouch.exchange(false, std::memory_order_acq_rel)) {
-        g_ally_pouch.SnapshotFromHost(g_base);
+    if (ctx.identity.req_refill_pouch.exchange(false, std::memory_order_acq_rel)) {
+        ctx.inventory.pouch.SnapshotFromHost(g_base);
         Logf("[POUCH] Refilled ally virtual pouch from host (%u unique items/ammo).",
-             static_cast<unsigned>(g_ally_pouch.EntryCount()));
+             static_cast<unsigned>(ctx.inventory.pouch.EntryCount()));
     }
 
     if (curState == kStateActive) {
-        void* pl = g_ally.player.load(std::memory_order_acquire);
+        void* pl = ctx.identity.player.load(std::memory_order_acquire);
         const bool alive = (pl != nullptr && IsUnitLive(pl) &&
                             EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(pl) == 0U);
-        if (g_ally.req_apply_meal.exchange(false, std::memory_order_acq_rel) && alive) {
-            ApplyAllyMealBuffs(sPl, pl);
+        if (ctx.identity.req_apply_meal.exchange(false, std::memory_order_acq_rel) && alive) {
+            ApplyAllyMealBuffs(ctx, sPl, pl);
         }
-        const std::uint64_t curRevives = g_ally.revive_count.load(std::memory_order_acquire);
-        if (curRevives != g_last_applied_revive_count && alive) {
-            g_last_applied_revive_count = curRevives;
+        const std::uint64_t curRevives = ctx.telemetry.revive_count.load(std::memory_order_acquire);
+        if (curRevives != ctx.identity.last_applied_revive_count && alive) {
+            ctx.identity.last_applied_revive_count = curRevives;
             MhwAllyLoadoutSpec spec{};
-            GetAllyLoadoutSpec(spec);
+            ctx.inventory.GetLoadoutSpec(spec);
             if (spec.meal.reapplyOnRevive != 0U && spec.meal.mealMode != MHW_ALLY_MEAL_MODE_NONE) {
-                ApplyAllyMealBuffs(sPl, pl);
+                ApplyAllyMealBuffs(ctx, sPl, pl);
             }
         }
     } else {
-        g_ally.req_apply_meal.store(false, std::memory_order_relaxed);
+        ctx.identity.req_apply_meal.store(false, std::memory_order_relaxed);
     }
 
-    if (g_ally.req_teleport.exchange(false, std::memory_order_acq_rel)) {
-        void* pl = g_ally.player.load(std::memory_order_acquire);
+    if (ctx.identity.req_teleport.exchange(false, std::memory_order_acq_rel)) {
+        void* pl = ctx.identity.player.load(std::memory_order_acquire);
         if (pl && IsUnitLive(pl)) {
-            const bool mirror = IsEffectiveMirrorMode();
-            const float ox = mirror ? g_cfg.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
-            const float oz = mirror ? g_cfg.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
+            const bool mirror = IsEffectiveMirrorMode(ctx);
+            const float ox = mirror ? ctx.policy.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
+            const float oz = mirror ? ctx.policy.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
             TeleportAllyToHost(pl, ox, oz);
         }
     }
 
-    if (g_ally.req_spawn.exchange(false, std::memory_order_acq_rel)) {
-        if (g_ally.state.load(std::memory_order_acquire) != kStateIdle) {
-            DespawnAllyMainThread("respawn");
+    if (ctx.identity.req_spawn.exchange(false, std::memory_order_acq_rel)) {
+        if (ctx.identity.state.load(std::memory_order_acquire) != kStateIdle) {
+            DespawnAllyMainThread(ctx, "respawn");
         }
         if (GetCurrentAreaId(g_base) <= 0 || GetEventDemoState(g_base) >= 2U) {
             Logf("[ALLY] Spawn aborted: unavailable area or cutscene active (areaId=%d, demo=%u).",
@@ -803,7 +810,7 @@ void TickAllyLifecyclePost(void* sPl) {
             Logf("[ALLY] Spawn aborted: mainPlayer unavailable.");
             return;
         }
-        if (CRefAt<std::uint64_t>(mainPl, kOffUPlayerSteamId) == kAllyFakeSteamId) {
+        if (CRefAt<std::uint64_t>(mainPl, kOffUPlayerSteamId) == ctx.identity.synthetic_steam_id) {
             Logf("[ALLY] Spawn aborted: unexpected SteamId collision.");
             return;
         }
@@ -814,7 +821,7 @@ void TickAllyLifecyclePost(void* sPl) {
             return;
         }
         const std::uint64_t okSlot = EngineFn<FnSPlayerAllocSlot_t>(g_base, kRvaFnSPlayerAllocSlot)(
-            sPl, kAllyFakeSteamId, 0x80ULL, memberIdx);
+            sPl, ctx.identity.synthetic_steam_id, 0x80ULL, memberIdx);
         if (!okSlot) {
             Logf("[ALLY] Spawn failed: allocSlot returned 0 (memberIdx=%d).", memberIdx);
             return;
@@ -822,26 +829,27 @@ void TickAllyLifecyclePost(void* sPl) {
 
         void* hostCreateInfo = reinterpret_cast<std::uint8_t*>(mainPl) + kOffUPlayerCreateInfo;
         alignas(16) std::uint8_t localCreateInfo[kSizePlayerCreateInfo]{};
-        BuildAllyCreateInfoForSpawn(localCreateInfo, hostCreateInfo);
+        BuildAllyCreateInfoForSpawn(ctx, localCreateInfo, hostCreateInfo);
         EngineFn<FnSPlayerSubmitTickets_t>(g_base, kRvaFnSPlayerSubmitTickets)(
-            sPl, kAllyFakeSteamId, localCreateInfo, nullptr, nullptr);
+            sPl, ctx.identity.synthetic_steam_id, localCreateInfo, nullptr, nullptr);
 
-        g_ally.ticket_wait_frames = 0;
-        g_ally.spawn_area_id = GetCurrentAreaId(g_base);
-        g_ally.state.store(kStateLoadingTickets, std::memory_order_release);
+        ctx.identity.member_idx = memberIdx;
+        ctx.identity.ticket_wait_frames = 0;
+        ctx.identity.spawn_area_id = GetCurrentAreaId(g_base);
+        ctx.identity.state.store(kStateLoadingTickets, std::memory_order_release);
         Logf("[ALLY] Spawn initiated: slot allocated & tickets submitted (memberIdx=%d, mainPl=%p, area=st%d).",
              memberIdx, mainPl, GetCurrentAreaId(g_base));
         return;
     }
 
-    if (g_ally.state.load(std::memory_order_acquire) == kStateLoadingTickets) {
-        ++g_ally.ticket_wait_frames;
+    if (ctx.identity.state.load(std::memory_order_acquire) == kStateLoadingTickets) {
+        ++ctx.identity.ticket_wait_frames;
         const std::uint8_t ready = EngineFn<FnSPlayerTicketsReady_t>(g_base, kRvaFnSPlayerTicketsReady)(
-            sPl, kAllyFakeSteamId);
+            sPl, ctx.identity.synthetic_steam_id);
         if (!ready) {
-            if (g_ally.ticket_wait_frames > 600) {
+            if (ctx.identity.ticket_wait_frames > 600) {
                 Logf("[ALLY] Ticket wait timeout after 600 frames; cancelling spawn.");
-                DespawnAllyMainThread("ticket_timeout");
+                DespawnAllyMainThread(ctx, "ticket_timeout");
             }
             return;
         }
@@ -849,33 +857,33 @@ void TickAllyLifecyclePost(void* sPl) {
         void* sUnit  = ReadGlobalPtr(g_base, kRvaGlobalSMhUnit);
         void* mainPl = GetHostMainPlayer(sPl);
         if (!sUnit || !mainPl || !IsUnitLive(mainPl)) {
-            DespawnAllyMainThread("missing_singletons");
+            DespawnAllyMainThread(ctx, "missing_singletons");
             return;
         }
 
         void* mem = EngineFn<FnUPlayerAlloc_t>(g_base, kRvaFnUPlayerAlloc)(kSizeUPlayer, 0x10U);
         if (!mem) {
             Logf("[ALLY] uPlayer::Allocator::Alloc failed.");
-            DespawnAllyMainThread("alloc_failed");
+            DespawnAllyMainThread(ctx, "alloc_failed");
             return;
         }
         void* pl = EngineFn<FnUPlayerCtor_t>(g_base, kRvaFnUPlayerCtor)(mem);
         if (!pl) {
             Logf("[ALLY] uPlayer::ctor returned null.");
-            DespawnAllyMainThread("ctor_failed");
+            DespawnAllyMainThread(ctx, "ctor_failed");
             return;
         }
 
-        SetMoveLine10Serial(true);
+        RefreshMoveLine10Serial();
         EngineFn<FnSMhUnitAddBottom_t>(g_base, kRvaFnSMhUnitAddBottom)(sUnit, 10, pl, 0x20010000U, 0);
-        EngineFn<FnSPlayerRegisterPlayer_t>(g_base, kRvaFnSPlayerRegisterPlayer)(sPl, pl, kAllyFakeSteamId);
+        EngineFn<FnSPlayerRegisterPlayer_t>(g_base, kRvaFnSPlayerRegisterPlayer)(sPl, pl, ctx.identity.synthetic_steam_id);
 
         void* cam = EngineFn<FnSMhUnitNewUnit_t>(g_base, kRvaFnSMhUnitNewUnit)(
             sUnit, reinterpret_cast<const void*>(g_base + kRvaDtiUMhCamera));
         if (!cam) {
             Logf("[ALLY] uMhCamera allocation failed; cancelling spawn.");
             EngineFn<FnSMhUnitKill_t>(g_base, kRvaFnSMhUnitKill)(sUnit, pl);
-            DespawnAllyMainThread("cam_alloc_failed");
+            DespawnAllyMainThread(ctx, "cam_alloc_failed");
             return;
         }
         EngineFn<FnSMhUnitAddBottom_t>(g_base, kRvaFnSMhUnitAddBottom)(sUnit, 0x10, cam, 0x400000U, 0);
@@ -884,13 +892,13 @@ void TickAllyLifecyclePost(void* sPl) {
                 csMgr, pl, reinterpret_cast<std::uint8_t*>(cam) + kOffUMhCamTargetPlayer);
         }
         EngineFn<FnUPlayerAttachCamera_t>(g_base, kRvaFnUPlayerAttachCamera)(pl, cam);
-        g_ally.cam.store(cam, std::memory_order_release);
+        ctx.identity.cam.store(cam, std::memory_order_release);
 
-        g_ally.player.store(pl, std::memory_order_release);
-        g_ally.state.store(kStateWaitingInit, std::memory_order_release);
+        ctx.identity.player.store(pl, std::memory_order_release);
+        ctx.identity.state.store(kStateWaitingInit, std::memory_order_release);
 
         void* slotInfo = EngineFn<FnSPlayerGetSlotInfo_t>(g_base, kRvaFnSPlayerGetSlotCreateInfo)(
-            sPl, kAllyFakeSteamId);
+            sPl, ctx.identity.synthetic_steam_id);
         void* fallbackInfo = reinterpret_cast<std::uint8_t*>(mainPl) + kOffUPlayerCreateInfo;
         EngineFn<FnUPlayerWriteBack_t>(g_base, kRvaFnUPlayerWriteBackCreateInf)(pl, slotInfo ? slotInfo : fallbackInfo);
         // Pass instant=true (0x141258710) since tickets were already awaited: avoids async reload
@@ -898,7 +906,7 @@ void TickAllyLifecyclePost(void* sPl) {
         EngineFn<FnUPlayerPostSetup_t>(g_base, kRvaFnUPlayerPostCreateSetup)(pl, 0U, true);
 
         Logf("[ALLY] Created uPlayer=%p via addBottom(10) after %d ticket frames; waiting for init.",
-             pl, g_ally.ticket_wait_frames);
+             pl, ctx.identity.ticket_wait_frames);
     }
 }
 
@@ -974,10 +982,7 @@ std::size_t RemoveControllerCallbacksFromList(void* cbList, const void* targetCt
     return removed;
 }
 
-void UpgradeAllyToPlMaster(void* pl) {
-    if (!pl || pl != g_ally.player.load(std::memory_order_acquire)) {
-        return;
-    }
+void UpgradeAllyToPlMaster(LocalPlayerContext& ctx, void* pl) {
 
     // 1) Free vanilla cHumanControllerPlSlave created by !isMainPlayer branch
     //    AND surgically remove ONLY its dangling mActionController callback closures
@@ -1015,20 +1020,20 @@ void UpgradeAllyToPlMaster(void* pl) {
     // 2) Allocate & construct real cHumanControllerPlMaster (0x5F20 bytes)
     void* mem = EngineFn<FnPlMasterAlloc_t>(g_base, kRvaFnPlMasterAlloc)(kSizePlMaster, 0x10U);
     if (!mem) {
-        AbortPlMasterUpgrade(pl, nullptr, "PlMaster alloc failed");
+        AbortPlMasterUpgrade(ctx, pl, nullptr, "PlMaster alloc failed");
         return;
     }
     void* ctrl = EngineFn<FnPlMasterCtor_t>(g_base, kRvaFnPlMasterCtor)(mem);
     if (!ctrl) {
         FreePlMasterRawMem(mem);
-        AbortPlMasterUpgrade(pl, nullptr, "PlMaster ctor failed");
+        AbortPlMasterUpgrade(ctx, pl, nullptr, "PlMaster ctor failed");
         return;
     }
 
     // Validate & prepare cloned vtable BEFORE attaching PlMaster to uPlayer
     void** origVft = CRefAt<void**>(ctrl, 0);
     if (!origVft || !origVft[0]) {
-        AbortPlMasterUpgrade(pl, ctrl, "PlMaster missing orig vtable or dtor slot");
+        AbortPlMasterUpgrade(ctx, pl, ctrl, "PlMaster missing orig vtable or dtor slot");
         return;
     }
 
@@ -1062,7 +1067,7 @@ void UpgradeAllyToPlMaster(void* pl) {
         }
     }
     if (preSlot < 0 || postSlot < 0 || endSlot < 0 || startSlot < 0 || stopSlot < 0) {
-        AbortPlMasterUpgrade(pl, ctrl, "PlMaster vtable slot scan incomplete");
+        AbortPlMasterUpgrade(ctx, pl, ctrl, "PlMaster vtable slot scan incomplete");
         return;
     }
 
@@ -1070,9 +1075,9 @@ void UpgradeAllyToPlMaster(void* pl) {
     RefAt<void*>(pl, kOffUPlayerHmCtrl)    = ctrl;
     RefAt<void*>(pl, kOffUPlayerHmCtrlDup) = ctrl;
 
-    // Publish g_ally.ctrl AFTER g_orig_uplayer_init finished so PlBase::init's transition setup sees it
-    g_ally.orig_vft.store(origVft, std::memory_order_release);
-    g_ally.ctrl.store(ctrl, std::memory_order_release);
+    // Publish ctx.identity.ctrl AFTER g_orig_uplayer_init finished so PlBase::init's transition setup sees it
+    ctx.identity.orig_vft.store(origVft, std::memory_order_release);
+    ctx.identity.ctrl.store(ctrl, std::memory_order_release);
 
     // 3) Run PlBase::init, transition filter 0x141196260, native off-screen camera & cPlCameraController init,
     //    mash-out gacha init, zero caches & isolate filter units
@@ -1136,8 +1141,8 @@ void UpgradeAllyToPlMaster(void* pl) {
     RefAt<std::uint8_t>(pl, kOffUPlayerRumbleFlag) = 1U;
     EngineFn<FnUHumanSetSpecialFlag_t>(g_base, kRvaFnUHumanSetSpecialFlag)(pl, 0U);
     RebuildAllySkillsSync(pl);
-    ApplyAllyMealBuffs(ReadGlobalPtr(g_base, kRvaGlobalSPlayer), pl);
-    SyncAllyHurtbox(pl, g_cfg.enable_hurtbox.load(std::memory_order_relaxed));
+    ApplyAllyMealBuffs(ctx, ReadGlobalPtr(g_base, kRvaGlobalSPlayer), pl);
+    SyncAllyHurtbox(pl, ctx.policy.enable_hurtbox.load(std::memory_order_relaxed));
 
     void* actCtrl = reinterpret_cast<std::uint8_t*>(pl) + kOffUPlayerActionCtrl;
     RefAt<std::uint8_t>(pl, kOffUPlayerActionEnabled) = 1;
@@ -1146,25 +1151,25 @@ void UpgradeAllyToPlMaster(void* pl) {
     EngineFn<FnTransitionSyncCurrent_t>(g_base, kRvaFnTransitionSyncCurrent)(
         reinterpret_cast<std::uint8_t*>(ctrl) + 0xA00U, actCtrl);
 
-    const bool mirror = IsEffectiveMirrorMode();
-    const float ox = mirror ? g_cfg.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
-    const float oz = mirror ? g_cfg.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
+    const bool mirror = IsEffectiveMirrorMode(ctx);
+    const float ox = mirror ? ctx.policy.mirror_offset_x.load(std::memory_order_relaxed) : 150.0f;
+    const float oz = mirror ? ctx.policy.mirror_offset_z.load(std::memory_order_relaxed) : 0.0f;
     TeleportAllyToHost(pl, ox, oz);
 
     // Populate ally's private Virtual Pouch (custom loadout pouch or host snapshot) & align initial ranged/slinger state
     {
         MhwAllyLoadoutSpec spec{};
-        GetAllyLoadoutSpec(spec);
+        ctx.inventory.GetLoadoutSpec(spec);
         if ((spec.flags & MHW_ALLY_LOADOUT_FLAG_CUSTOM_POUCH) != 0U && spec.customPouchCount > 0U) {
-            g_ally_pouch.LoadCustomItems(spec.customPouch, spec.customPouchCount);
+            ctx.inventory.pouch.LoadCustomItems(spec.customPouch, spec.customPouchCount);
             Logf("[POUCH] Loaded %u custom loadout items into ally virtual pouch.",
                  static_cast<unsigned>(spec.customPouchCount));
         } else {
-            g_ally_pouch.SnapshotFromHost(g_base);
+            ctx.inventory.pouch.SnapshotFromHost(g_base);
         }
     }
     {
-        AllyPouchContextScope pouchScope;
+        SimContextScope pouchScope(&ctx);
         void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
         void* mainPl = sPl ? GetHostMainPlayer(sPl) : nullptr;
         if (mainPl == pl || (mainPl && !IsUnitLive(mainPl))) {
@@ -1172,19 +1177,19 @@ void UpgradeAllyToPlMaster(void* pl) {
         }
         if (mirror && mainPl) {
             if (!camCtrlReady) {
-                SyncAllyAimFromHost(pl, mainPl, g_cfg.mirror_copy_pos.load(std::memory_order_relaxed));
+                SyncAllyAimFromHost(ctx, pl, mainPl, ctx.policy.mirror_copy_pos.load(std::memory_order_relaxed));
             }
-            if (g_cfg.mirror_sync_slinger.load(std::memory_order_relaxed)) {
-                SyncAllySlingerFromHost(pl, mainPl);
+            if (ctx.policy.mirror_sync_slinger.load(std::memory_order_relaxed)) {
+                SyncAllySlingerFromHost(ctx, pl, mainPl);
             }
         }
-        SyncAllyRangedWeaponState(pl, mainPl, mirror, 0U, -2, true);
+        SyncAllyRangedWeaponState(ctx, pl, mainPl, mirror, 0U, -2, true);
     }
 
-    g_ally.state.store(kStateActive, std::memory_order_release);
+    ctx.identity.state.store(kStateActive, std::memory_order_release);
     if (camCtrlReady && allyCam && IsUnitLive(allyCam)) {
         {
-            AllyExecContextScope execScope(true);
+            SimContextScope execScope(&ctx);
             EngineFn<FnCamInterpUpdate_t>(g_base, kRvaFnCamInterpUpdate)(
                 reinterpret_cast<std::uint8_t*>(allyCam) + kOffUMhCamInterp, 1U);
         }
@@ -1216,7 +1221,7 @@ void UpgradeAllyToPlMaster(void* pl) {
     if (mirror) {
         if (void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer)) {
             if (void* mainPl = GetHostMainPlayer(sPl); mainPl && mainPl != pl && IsUnitLive(mainPl)) {
-                SyncAllyCombatTargetsFromHost(pl, mainPl);
+                SyncAllyCombatTargetsFromHost(ctx, pl, mainPl);
             }
         }
     }
@@ -1229,6 +1234,24 @@ void UpgradeAllyToPlMaster(void* pl) {
          static_cast<int>(isHub), didIdle ? 1 : 0,
          CRefAt<int32_t>(pl, kOffUPlayerActionSet), CRefAt<int32_t>(pl, kOffUPlayerActionId),
          static_cast<unsigned>(l10Attr), static_cast<unsigned long>(GetCurrentThreadId()));
+}
+
+void TickAllyLifecyclePre(void* sPl) {
+    g_players.ForEachAlly([&](LocalPlayerContext& ctx) { TickOneAllyPre(ctx, sPl); });
+}
+
+void TickAllyLifecyclePost(void* sPl) {
+    g_players.ForEachAlly([&](LocalPlayerContext& ctx) { TickOneAllyPost(ctx, sPl); });
+}
+
+void DespawnAllAlliesMainThread(const char* reason) {
+    g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
+        if (ctx.IsNonIdle()) DespawnAllyMainThread(ctx, reason);
+    });
+}
+
+void RestoreAllAllyVtablesForUnload() {
+    g_players.ForEachAlly([](LocalPlayerContext& ctx) { RestoreAllyVtableForUnload(ctx); });
 }
 
 } // namespace mhw_ally

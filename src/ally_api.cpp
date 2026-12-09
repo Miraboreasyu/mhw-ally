@@ -53,12 +53,12 @@ public:
         }
 
         MhwAllyObservation obs{};
-        if (!CopyLatestObservation(obs)) {
+        if (!g_players.PrimaryAlly().obs.CopyLatestObservation(obs)) {
             MhwAlly_ZeroBytes(&obs, sizeof(obs));
             obs.structSize  = static_cast<std::uint32_t>(sizeof(obs));
             obs.valid       = 0U;
             obs.areaId      = -1;
-            obs.controlMode = static_cast<std::uint32_t>(g_cfg.mode.load(std::memory_order_relaxed));
+            obs.controlMode = static_cast<std::uint32_t>(g_players.PrimaryAlly().policy.mode.load(std::memory_order_relaxed));
         }
 
         MhwAllyFrameInput cIn{};
@@ -67,7 +67,7 @@ public:
         ReleaseSRWLockShared(&g_c11_cb_lock);
 
         MhwAllyFrameInputToInternal(cIn, out);
-        g_ally.api_callbacks.fetch_add(1ULL, std::memory_order_relaxed);
+        g_players.PrimaryAlly().telemetry.api_callbacks.fetch_add(1ULL, std::memory_order_relaxed);
     }
 };
 
@@ -143,41 +143,41 @@ std::string ResolveRecordingPathUtf8(const char* nameOrPathUtf8, bool createDirs
 // ---- MhwAllyApiV1 Callbacks ----
 
 std::int32_t MHW_ALLY_CALL Api_GetLifecycleState(void) {
-    return g_ally.state.load(std::memory_order_acquire);
+    return g_players.PrimaryAlly().identity.state.load(std::memory_order_acquire);
 }
 
 void MHW_ALLY_CALL Api_RequestSpawn(void) {
-    g_ally.req_spawn.store(true, std::memory_order_release);
+    g_players.PrimaryAlly().identity.req_spawn.store(true, std::memory_order_release);
 }
 
 void MHW_ALLY_CALL Api_RequestDespawn(void) {
-    g_ally.req_despawn.store(true, std::memory_order_release);
+    g_players.PrimaryAlly().identity.req_despawn.store(true, std::memory_order_release);
 }
 
 void MHW_ALLY_CALL Api_RequestTeleportToHost(void) {
-    g_ally.req_teleport.store(true, std::memory_order_release);
+    g_players.PrimaryAlly().identity.req_teleport.store(true, std::memory_order_release);
 }
 
 void MHW_ALLY_CALL Api_RequestRefillPouch(void) {
-    g_ally.req_refill_pouch.store(true, std::memory_order_release);
+    g_players.PrimaryAlly().identity.req_refill_pouch.store(true, std::memory_order_release);
 }
 
 bool MHW_ALLY_CALL Api_SetControlMode(std::int32_t mode) {
     if (mode < kModeStandby || mode > kModeReplay) {
         return false;
     }
-    g_cfg.mode.store(mode, std::memory_order_relaxed);
+    g_players.PrimaryAlly().policy.mode.store(mode, std::memory_order_relaxed);
     return true;
 }
 
 std::int32_t MHW_ALLY_CALL Api_GetControlMode(void) {
-    return g_cfg.mode.load(std::memory_order_relaxed);
+    return g_players.PrimaryAlly().policy.mode.load(std::memory_order_relaxed);
 }
 
 bool MHW_ALLY_CALL Api_SetInteractPolicy(bool enableSceneInteract, std::uint32_t allowMask, bool enableFarcasterWarp) {
-    g_cfg.enable_scene_interact.store(enableSceneInteract, std::memory_order_relaxed);
-    g_cfg.interact_allow_mask.store(allowMask, std::memory_order_relaxed);
-    g_cfg.enable_farcaster_warp.store(enableFarcasterWarp, std::memory_order_relaxed);
+    g_players.PrimaryAlly().policy.enable_scene_interact.store(enableSceneInteract, std::memory_order_relaxed);
+    g_players.PrimaryAlly().policy.interact_allow_mask.store(allowMask, std::memory_order_relaxed);
+    g_players.PrimaryAlly().policy.enable_farcaster_warp.store(enableFarcasterWarp, std::memory_order_relaxed);
     return true;
 }
 
@@ -186,13 +186,13 @@ bool MHW_ALLY_CALL Api_GetInteractPolicy(
     std::uint32_t* outAllowMask,
     bool* outEnableFarcasterWarp) {
     if (outEnableSceneInteract) {
-        *outEnableSceneInteract = g_cfg.enable_scene_interact.load(std::memory_order_relaxed);
+        *outEnableSceneInteract = g_players.PrimaryAlly().policy.enable_scene_interact.load(std::memory_order_relaxed);
     }
     if (outAllowMask) {
-        *outAllowMask = g_cfg.interact_allow_mask.load(std::memory_order_relaxed);
+        *outAllowMask = g_players.PrimaryAlly().policy.interact_allow_mask.load(std::memory_order_relaxed);
     }
     if (outEnableFarcasterWarp) {
-        *outEnableFarcasterWarp = g_cfg.enable_farcaster_warp.load(std::memory_order_relaxed);
+        *outEnableFarcasterWarp = g_players.PrimaryAlly().policy.enable_farcaster_warp.load(std::memory_order_relaxed);
     }
     return true;
 }
@@ -242,7 +242,7 @@ bool MHW_ALLY_CALL Api_GetObservation(MhwAllyObservation* outObs) {
         return false;
     }
     MhwAllyObservation snap{};
-    const bool valid = CopyLatestObservation(snap);
+    const bool valid = g_players.PrimaryAlly().obs.CopyLatestObservation(snap);
     *outObs = snap;
     return valid;
 }
@@ -251,7 +251,7 @@ bool MHW_ALLY_CALL Api_SetControlProfile(const MhwAllyControlProfile* profile) {
     if (!profile || profile->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyControlProfile))) {
         return false;
     }
-    return SetAllyControlProfile(*profile);
+    return g_players.PrimaryAlly().inventory.SetControlProfile(*profile);
 }
 
 bool MHW_ALLY_CALL Api_GetControlProfile(MhwAllyControlProfile* outProfile) {
@@ -261,7 +261,7 @@ bool MHW_ALLY_CALL Api_GetControlProfile(MhwAllyControlProfile* outProfile) {
     if (outProfile->structSize != 0U && outProfile->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyControlProfile))) {
         return false;
     }
-    GetAllyControlProfile(*outProfile);
+    g_players.PrimaryAlly().inventory.GetControlProfile(*outProfile);
     return true;
 }
 
@@ -269,7 +269,7 @@ bool MHW_ALLY_CALL Api_SetLoadoutSpec(const MhwAllyLoadoutSpec* spec) {
     if (!spec || spec->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyLoadoutSpec))) {
         return false;
     }
-    return SetAllyLoadoutSpec(*spec);
+    return g_players.PrimaryAlly().inventory.SetLoadoutSpec(*spec);
 }
 
 bool MHW_ALLY_CALL Api_GetLoadoutSpec(MhwAllyLoadoutSpec* outSpec) {
@@ -279,33 +279,33 @@ bool MHW_ALLY_CALL Api_GetLoadoutSpec(MhwAllyLoadoutSpec* outSpec) {
     if (outSpec->structSize != 0U && outSpec->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyLoadoutSpec))) {
         return false;
     }
-    GetAllyLoadoutSpec(*outSpec);
+    g_players.PrimaryAlly().inventory.GetLoadoutSpec(*outSpec);
     return true;
 }
 
 void MHW_ALLY_CALL Api_ClearLoadoutSpec(void) {
-    ClearAllyLoadoutSpec();
+    g_players.PrimaryAlly().inventory.ClearLoadoutSpec();
 }
 
 bool MHW_ALLY_CALL Api_ApplyMealNow(void) {
-    g_ally.req_apply_meal.store(true, std::memory_order_release);
-    return g_ally.state.load(std::memory_order_acquire) == kStateActive;
+    g_players.PrimaryAlly().identity.req_apply_meal.store(true, std::memory_order_release);
+    return g_players.PrimaryAlly().identity.state.load(std::memory_order_acquire) == kStateActive;
 }
 
 std::uint32_t MHW_ALLY_CALL Api_GetPouchItemCount(std::uint32_t itemId) {
-    return g_ally_pouch.GetCount(itemId);
+    return g_players.PrimaryAlly().inventory.pouch.GetCount(itemId);
 }
 
 std::int32_t MHW_ALLY_CALL Api_ModifyPouchItem(std::uint32_t itemId, std::int32_t delta, std::uint32_t* outStatus) {
-    return g_ally_pouch.Modify(itemId, delta, outStatus);
+    return g_players.PrimaryAlly().inventory.pouch.Modify(itemId, delta, outStatus);
 }
 
 std::int32_t MHW_ALLY_CALL Api_CraftByRecipe(std::uint32_t recipeIdx, std::int32_t count) {
-    return g_ally_pouch.CraftByRecipe(recipeIdx, count);
+    return g_players.PrimaryAlly().CraftByRecipe(recipeIdx, count);
 }
 
 std::int32_t MHW_ALLY_CALL Api_CraftByResultItem(std::uint32_t resultItemId, std::int32_t count) {
-    return g_ally_pouch.CraftByResultItem(resultItemId, count);
+    return g_players.PrimaryAlly().CraftByResultItem(resultItemId, count);
 }
 
 bool MHW_ALLY_CALL Api_StartRecording(void) {
@@ -327,7 +327,7 @@ bool MHW_ALLY_CALL Api_StartReplay(bool loop, float speed, bool alignStartPos) {
     SetReplayOptions(speed, loop, alignStartPos);
     const bool ok = StartInputReplay(true);
     if (ok) {
-        g_cfg.mode.store(kModeReplay, std::memory_order_relaxed);
+        g_players.PrimaryAlly().policy.mode.store(kModeReplay, std::memory_order_relaxed);
     }
     return ok;
 }

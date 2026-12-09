@@ -323,13 +323,10 @@ struct RecorderRuntime {
     MhaSample                 pending_sample = {};
 
     // Replay timeline & options
-    float                     playback_t = 0.0f;
     float                     playback_speed = 1.0f;
     bool                      loop_enabled = false;
     bool                      align_start_pos = true;
     bool                      need_align_start_pos = false;
-    bool                      first_replay_sample = true;
-    std::size_t               cursor_idx = 0U;
     std::uint32_t             tail_drain_frames = 0U;
     std::atomic<bool>         need_reset_ally_replay_state{false};
 
@@ -499,9 +496,9 @@ class StandbyInputProvider final : public IAllyInputProvider {
 public:
     const char* Name() const override { return "Standby"; }
 
-    void Sample(const AllyInputContext& /*ctx*/, AllyFrameInput& out) override {
+    void Sample(const AllyInputContext& ctx, AllyFrameInput& out) override {
         out = AllyFrameInput{};
-        out.auto_sheathe_enabled = g_cfg.allow_auto_sheathe.load(std::memory_order_relaxed);
+        out.auto_sheathe_enabled = ctx.ctx->policy.allow_auto_sheathe.load(std::memory_order_relaxed);
     }
 };
 
@@ -511,11 +508,11 @@ public:
 
     void Sample(const AllyInputContext& ctx, AllyFrameInput& out) override {
         out = AllyFrameInput{};
-        out.auto_sheathe_enabled = g_cfg.allow_auto_sheathe.load(std::memory_order_relaxed);
+        out.auto_sheathe_enabled = ctx.ctx->policy.allow_auto_sheathe.load(std::memory_order_relaxed);
         if (ctx.is_dead || !ctx.ally) return;
 
-        const std::int32_t pat = g_cfg.basic_pattern.load(std::memory_order_relaxed);
-        const bool sprint      = g_cfg.basic_sprint.load(std::memory_order_relaxed);
+        const std::int32_t pat = ctx.ctx->policy.basic_pattern.load(std::memory_order_relaxed);
+        const bool sprint      = ctx.ctx->policy.basic_sprint.load(std::memory_order_relaxed);
 
         if (pat == kBasicFollowWalk && ctx.main_pl) {
             const float dx = CRefAt<float>(ctx.main_pl, kOffUPlayerPos + 0U)
@@ -531,14 +528,14 @@ public:
                 }
             }
         } else if (pat == kBasicOrbit) {
-            g_ally.orbit_angle += ctx.dt * 1.15f;
-            if (g_ally.orbit_angle > kTwoPi) g_ally.orbit_angle -= kTwoPi;
-            out.lx = std::cos(g_ally.orbit_angle);
-            out.ly = std::sin(g_ally.orbit_angle);
+            ctx.ctx->input.orbit_angle += ctx.dt * 1.15f;
+            if (ctx.ctx->input.orbit_angle > kTwoPi) ctx.ctx->input.orbit_angle -= kTwoPi;
+            out.lx = std::cos(ctx.ctx->input.orbit_angle);
+            out.ly = std::sin(ctx.ctx->input.orbit_angle);
             if (sprint) out.vpad_bits |= (1ULL << 5);
         } else if (pat == kBasicManualStick) {
-            out.lx = std::clamp(g_cfg.manual_lx.load(std::memory_order_relaxed), -1.0f, 1.0f);
-            out.ly = std::clamp(g_cfg.manual_ly.load(std::memory_order_relaxed), -1.0f, 1.0f);
+            out.lx = std::clamp(ctx.ctx->policy.manual_lx.load(std::memory_order_relaxed), -1.0f, 1.0f);
+            out.ly = std::clamp(ctx.ctx->policy.manual_ly.load(std::memory_order_relaxed), -1.0f, 1.0f);
             if (sprint) out.vpad_bits |= (1ULL << 5);
         }
     }
@@ -608,8 +605,9 @@ public:
     const char* Name() const override { return "Replay"; }
 
     void Sample(const AllyInputContext& ctx, AllyFrameInput& out) override {
+        auto& input = ctx.ctx->input;
         out = AllyFrameInput{};
-        out.auto_sheathe_enabled = g_cfg.allow_auto_sheathe.load(std::memory_order_relaxed);
+        out.auto_sheathe_enabled = ctx.ctx->policy.allow_auto_sheathe.load(std::memory_order_relaxed);
         out.use_engine_aim_raycast = true;
 
         if (ctx.is_dead || !ctx.ally) {
@@ -623,7 +621,7 @@ public:
 
         const std::size_t totalN = g_recorder.samples.size();
 
-        if (g_recorder.need_align_start_pos || g_recorder.first_replay_sample) {
+        if (g_recorder.need_align_start_pos || input.first_replay_sample) {
             const bool doAlignPos = g_recorder.need_align_start_pos;
             g_recorder.need_align_start_pos = false;
             if (doAlignPos &&
@@ -650,7 +648,7 @@ public:
                 hasInitCam   = true;
             }
             if (hasInitCam && ctx.ally && IsUnitLive(ctx.ally)) {
-                if (void* allyCam = g_ally.cam.load(std::memory_order_acquire);
+                if (void* allyCam = ctx.ctx->identity.cam.load(std::memory_order_acquire);
                     allyCam && IsUnitLive(allyCam)) {
                     constexpr float kRadToDeg = 180.0f / kPi;
                     SnapAllyCameraImmediate(ctx.ally, allyCam,
@@ -709,30 +707,30 @@ public:
         const float totalDur = std::max(g_recorder.header.total_duration_sec,
                                         g_recorder.samples.back().t_sec);
         const std::uint64_t startBits =
-            g_recorder.samples[std::min(g_recorder.cursor_idx, totalN - 1U)].vpad_bits;
+            g_recorder.samples[std::min<std::size_t>(input.replay_cursor_idx, totalN - 1U)].vpad_bits;
         std::uint64_t skippedRises = 0ULL;
         std::uint64_t skippedFalls = 0ULL;
         bool sawMenuExit9F8 = false;
 
-        if (g_recorder.first_replay_sample) {
-            g_recorder.first_replay_sample = false;
-            g_recorder.cursor_idx = 0U;
-            g_recorder.playback_t = g_recorder.samples[0].t_sec;
+        if (input.first_replay_sample) {
+            input.first_replay_sample = false;
+            input.replay_cursor_idx = 0U;
+            input.replay_t = g_recorder.samples[0].t_sec;
             sawMenuExit9F8 = ((g_recorder.samples[0].flags & kMhaFlagMenuExit9F8) != 0U);
             g_recorder.EnqueueOneShotsFromSample(g_recorder.samples[0]);
         } else {
             const float stepDt = std::clamp(ctx.dt, 0.0f, 0.1f) *
                                  std::clamp(SanitizeFloat(g_recorder.playback_speed, 1.0f), 0.05f, 8.0f);
-            float curT = g_recorder.playback_t + stepDt;
+            float curT = input.replay_t + stepDt;
 
             if (totalN == 1U || totalDur <= 1e-5f || curT >= totalDur) {
                 // Collect any remaining samples up to the end of the tape, preserving sub-frame taps
                 // without delaying button releases.
                 bool advancedAny = false;
                 std::uint64_t prevBits = startBits;
-                while (g_recorder.cursor_idx + 1U < totalN) {
-                    ++g_recorder.cursor_idx;
-                    const MhaSample& s = g_recorder.samples[g_recorder.cursor_idx];
+                while (input.replay_cursor_idx + 1U < totalN) {
+                    ++input.replay_cursor_idx;
+                    const MhaSample& s = g_recorder.samples[input.replay_cursor_idx];
                     skippedRises |= (s.vpad_bits & ~prevBits);
                     skippedFalls |= (prevBits & ~s.vpad_bits);
                     prevBits = s.vpad_bits;
@@ -741,7 +739,7 @@ public:
                     advancedAny = true;
                 }
 
-                g_recorder.playback_t = totalDur;
+                input.replay_t = totalDur;
                 const bool hasPendingFifo = g_recorder.HasPendingOneShots();
 
                 if (g_recorder.loop_enabled) {
@@ -781,9 +779,9 @@ public:
                     }
                     // Emit 1 neutral wrap frame and arm transient-state reset BEFORE sample 0 of next loop.
                     g_recorder.ClearReplayQueues();
-                    g_recorder.cursor_idx           = 0U;
-                    g_recorder.playback_t           = 0.0f;
-                    g_recorder.first_replay_sample  = true;
+                    input.replay_cursor_idx           = 0U;
+                    input.replay_t           = 0.0f;
+                    input.first_replay_sample  = true;
                     g_recorder.need_align_start_pos = g_recorder.align_start_pos;
                     g_recorder.need_reset_ally_replay_state.store(true, std::memory_order_release);
                     return;
@@ -837,21 +835,21 @@ public:
                 return;
             } else {
                 std::uint64_t prevBits = startBits;
-                while (g_recorder.cursor_idx + 1U < totalN &&
-                       g_recorder.samples[g_recorder.cursor_idx + 1U].t_sec <= curT) {
-                    ++g_recorder.cursor_idx;
-                    const MhaSample& s = g_recorder.samples[g_recorder.cursor_idx];
+                while (input.replay_cursor_idx + 1U < totalN &&
+                       g_recorder.samples[input.replay_cursor_idx + 1U].t_sec <= curT) {
+                    ++input.replay_cursor_idx;
+                    const MhaSample& s = g_recorder.samples[input.replay_cursor_idx];
                     skippedRises |= (s.vpad_bits & ~prevBits);
                     skippedFalls |= (prevBits & ~s.vpad_bits);
                     prevBits = s.vpad_bits;
                     sawMenuExit9F8 = sawMenuExit9F8 || ((s.flags & kMhaFlagMenuExit9F8) != 0U);
                     g_recorder.EnqueueOneShotsFromSample(s);
                 }
-                g_recorder.playback_t = curT;
+                input.replay_t = curT;
             }
         }
 
-        const std::size_t i0 = std::min(g_recorder.cursor_idx, totalN - 1U);
+        const std::size_t i0 = std::min<std::size_t>(input.replay_cursor_idx, totalN - 1U);
         const std::size_t i1 = std::min(i0 + 1U, totalN - 1U);
         const MhaSample& s0 = g_recorder.samples[i0];
         const MhaSample& s1 = g_recorder.samples[i1];
@@ -859,7 +857,7 @@ public:
         float alpha = 0.0f;
         const float span = s1.t_sec - s0.t_sec;
         if (i1 > i0 && span > 1e-6f) {
-            alpha = std::clamp((g_recorder.playback_t - s0.t_sec) / span, 0.0f, 1.0f);
+            alpha = std::clamp((input.replay_t - s0.t_sec) / span, 0.0f, 1.0f);
         }
 
         sawMenuExit9F8 = sawMenuExit9F8 || ((s0.flags & kMhaFlagMenuExit9F8) != 0U);
@@ -915,19 +913,22 @@ bool HasExternalInputProvider() {
     return g_has_external_provider.load(std::memory_order_acquire);
 }
 
-bool IsEffectiveMirrorMode() {
-    return !HasExternalInputProvider() &&
-           g_cfg.mode.load(std::memory_order_relaxed) == kModeMirror;
+bool IsEffectiveMirrorMode(const LocalPlayerContext& ctx) {
+    return (ctx.identity.slot_id != kPrimaryAllySlotId || !HasExternalInputProvider()) &&
+           ctx.policy.mode.load(std::memory_order_relaxed) == kModeMirror;
 }
 
 void SampleAllyInput(std::int32_t mode, const AllyInputContext& ctx, AllyFrameInput& out) {
     SharedLockGuard guard(g_provider_lock);
-    IAllyInputProvider* provider = g_external_provider;
+    IAllyInputProvider* provider = ctx.ctx->identity.slot_id == kPrimaryAllySlotId ? g_external_provider : nullptr;
     if (!provider) {
         switch (mode) {
             case kModeMirror:    provider = &g_mirror_provider;  break;
             case kModeBasicMove: provider = &g_basic_provider;   break;
-            case kModeReplay:    provider = &g_replay_provider;  break;
+            case kModeReplay:
+                provider = ctx.ctx->identity.slot_id == kPrimaryAllySlotId
+                    ? static_cast<IAllyInputProvider*>(&g_replay_provider) : &g_standby_provider;
+                break;
             case kModeStandby:
             default:             provider = &g_standby_provider; break;
         }
@@ -992,8 +993,9 @@ bool StartInputRecording() {
     g_recorder.pending_rec_craft_count      = 0;
     g_recorder.rec_prev_menu_4baa           = false;
     g_recorder.has_pending_sample           = false;
-    g_recorder.playback_t              = 0.0f;
-    g_recorder.cursor_idx              = 0U;
+    auto& input = g_players.PrimaryAlly().input;
+    input.replay_t = 0.0f;
+    input.replay_cursor_idx = 0U;
     g_recorder.need_reset_ally_replay_state.store(false, std::memory_order_release);
     g_recorder.state                   = MHW_ALLY_RECORDER_RECORDING;
     g_recorder.fast_state.store(MHW_ALLY_RECORDER_RECORDING, std::memory_order_release);
@@ -1035,9 +1037,10 @@ bool StartInputReplay(bool resetCursor) {
             return false;
         }
         if (resetCursor) {
-            g_recorder.cursor_idx           = 0U;
-            g_recorder.playback_t           = 0.0f;
-            g_recorder.first_replay_sample  = true;
+            auto& input = g_players.PrimaryAlly().input;
+            input.replay_cursor_idx = 0U;
+            input.replay_t = 0.0f;
+            input.first_replay_sample = true;
             g_recorder.need_align_start_pos = g_recorder.align_start_pos;
             g_recorder.ClearReplayQueues();
             g_recorder.need_reset_ally_replay_state.store(true, std::memory_order_release);
@@ -1046,7 +1049,7 @@ bool StartInputReplay(bool resetCursor) {
         g_recorder.fast_state.store(MHW_ALLY_RECORDER_REPLAYING, std::memory_order_release);
     }
     if (!HasExternalInputProvider()) {
-        g_cfg.mode.store(kModeReplay, std::memory_order_relaxed);
+        g_players.PrimaryAlly().policy.mode.store(kModeReplay, std::memory_order_relaxed);
     }
     Logf("[REC ] Started input replay (reset=%d).", resetCursor ? 1 : 0);
     return true;
@@ -1066,8 +1069,8 @@ void StopInputReplay() {
             g_recorder.need_reset_ally_replay_state.store(false, std::memory_order_release);
         }
     }
-    if (g_cfg.mode.load(std::memory_order_relaxed) == kModeReplay) {
-        g_cfg.mode.store(kModeStandby, std::memory_order_relaxed);
+    if (g_players.PrimaryAlly().policy.mode.load(std::memory_order_relaxed) == kModeReplay) {
+        g_players.PrimaryAlly().policy.mode.store(kModeStandby, std::memory_order_relaxed);
     }
 }
 
@@ -1085,10 +1088,11 @@ void GetInputRecorderStatus(MhwAllyRecorderStatus& outStatus) {
     SharedLockGuard guard(g_recorder.lock);
     outStatus.state            = g_recorder.state;
     outStatus.sampleCount      = static_cast<std::uint32_t>(g_recorder.samples.size());
-    outStatus.cursorIndex      = static_cast<std::uint32_t>(g_recorder.cursor_idx);
+    const auto& input = g_players.PrimaryAlly().input;
+    outStatus.cursorIndex      = input.replay_cursor_idx;
     outStatus.elapsedSec       = (g_recorder.state == MHW_ALLY_RECORDER_RECORDING)
                                    ? g_recorder.rec_elapsed_sec
-                                   : g_recorder.playback_t;
+                                   : input.replay_t;
     outStatus.totalDurationSec = (g_recorder.state == MHW_ALLY_RECORDER_RECORDING)
                                    ? g_recorder.rec_elapsed_sec
                                    : g_recorder.header.total_duration_sec;
@@ -1272,9 +1276,10 @@ bool LoadInputRecording(const char* pathUtf8) {
         g_recorder.samples             = std::move(loaded);
         g_recorder.rec_elapsed_sec     = hdr.total_duration_sec;
         g_recorder.has_pending_sample  = false;
-        g_recorder.playback_t          = 0.0f;
-        g_recorder.cursor_idx          = 0U;
-        g_recorder.first_replay_sample = true;
+        auto& input = g_players.PrimaryAlly().input;
+        input.replay_t = 0.0f;
+        input.replay_cursor_idx = 0U;
+        input.first_replay_sample = true;
         g_recorder.ClearReplayQueues();
     }
     Logf("[REC ] Loaded recording (%u samples, %.2fs, wp=%d, area=%d).",

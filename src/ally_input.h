@@ -57,7 +57,10 @@ struct AllyFrameInput {
     std::uint32_t interact_allow_mask = MHW_ALLY_INTERACT_MASK_ALL;
 };
 
+struct LocalPlayerContext;
+
 struct AllyInputContext {
+    LocalPlayerContext* ctx = nullptr;
     void*  ally         = nullptr;
     void*  ctrl         = nullptr;
     void*  main_pl      = nullptr;
@@ -76,7 +79,7 @@ public:
 
 void SetExternalInputProvider(IAllyInputProvider* provider);
 bool HasExternalInputProvider();
-bool IsEffectiveMirrorMode();
+bool IsEffectiveMirrorMode(const LocalPlayerContext& ctx);
 void SampleAllyInput(std::int32_t mode, const AllyInputContext& ctx, AllyFrameInput& out);
 void MhwAllyFrameInputToInternal(const MhwAllyFrameInput& src, AllyFrameInput& dst);
 
