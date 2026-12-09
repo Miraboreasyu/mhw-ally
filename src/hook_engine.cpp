@@ -199,6 +199,63 @@ void LogPrologueMismatchBytes(const char* name, std::uintptr_t site, const std::
          code[7], code[8], code[9], code[10], code[11], code[12], code[13]);
 }
 
+enum class ChainAttempt {
+    Ok,
+    Retry,
+    Failed,
+};
+
+ChainAttempt TryChainRel32OverExternal(HookArena& arena, InlineHook& h, const char* name,
+                                       std::uintptr_t site, std::size_t patchLen,
+                                       std::uintptr_t prevTarget, void* detour,
+                                       void** out_orig, const char* kindTag) {
+    std::uint8_t* tramp = arena.Alloc(14U);
+    std::uint8_t* relay = arena.Alloc(14U);
+    std::int32_t newRel = 0;
+    if (!tramp || !relay || !TryMakeRel32Jmp(site, reinterpret_cast<std::uintptr_t>(relay), newRel)) {
+        Logf("[HOOK] %s chain alloc/range failed for %s @ 0x%llX",
+             kindTag, name, static_cast<unsigned long long>(site));
+        return ChainAttempt::Failed;
+    }
+
+    EmitAbsJmp(tramp, prevTarget);
+    EmitAbsJmp(relay, reinterpret_cast<std::uintptr_t>(detour));
+    FlushInstructionCache(GetCurrentProcess(), tramp, 14U);
+    FlushInstructionCache(GetCurrentProcess(), relay, 14U);
+
+    std::uint8_t patch[sizeof(h.written)] = {};
+    std::memset(patch, 0x90, patchLen);
+    patch[0] = 0xE9U;
+    std::memcpy(patch + 1, &newRel, sizeof(newRel));
+
+    std::memcpy(h.written, patch, patchLen);
+    h.patch_len = patchLen;
+    h.trampoline = tramp;
+    h.relay = relay;
+    if (out_orig) *out_orig = tramp;
+
+    const WriteExecResult wr = WriteExecMemChecked(site, h.orig, patch, patchLen);
+    if (wr == WriteExecResult::ContentChanged) {
+        Logf("[HOOK] Site 0x%llX changed concurrently while chaining %s %s",
+             static_cast<unsigned long long>(site), kindTag, name);
+        return ChainAttempt::Retry;
+    }
+    if (wr != WriteExecResult::Ok) {
+        h.patch_len = 0U;
+        h.trampoline = nullptr;
+        h.relay = nullptr;
+        h.installed = false;
+        if (out_orig) *out_orig = nullptr;
+        Logf("[HOOK] WriteExecMem failed chaining %s %s", kindTag, name);
+        return ChainAttempt::Failed;
+    }
+
+    h.installed = true;
+    Logf("[HOOK] Chained %s @ 0x%llX (%s -> 0x%llX)",
+         name, static_cast<unsigned long long>(site), kindTag, static_cast<unsigned long long>(prevTarget));
+    return ChainAttempt::Ok;
+}
+
 } // namespace
 
 bool HookArena::Init(std::uintptr_t mod_base, std::size_t size) {
@@ -479,6 +536,48 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
             Logf("[HOOK] Chained %s @ 0x%llX (FF25-rel -> 0x%llX)",
                  name, static_cast<unsigned long long>(site), static_cast<unsigned long long>(prevTarget));
             return true;
+        }
+
+        // Case 5: Already hooked with 7-byte absolute indirect jmp FF 24 25 <disp32>.
+        if (code[0] == 0xFFU && code[1] == 0x24U && code[2] == 0x25U) {
+            std::memcpy(h.orig, code, 7U);
+            std::int32_t disp32 = 0;
+            std::memcpy(&disp32, h.orig + 3, sizeof(disp32));
+            const std::uintptr_t slotAddr = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(disp32));
+            if (!slotAddr) {
+                Logf("[HOOK] FF2425 chain null slot address for %s @ 0x%llX",
+                     name, static_cast<unsigned long long>(site));
+                return false;
+            }
+            std::uintptr_t prevTarget = 0U;
+            std::memcpy(&prevTarget, reinterpret_cast<const void*>(slotAddr), sizeof(prevTarget));
+            if (!prevTarget) {
+                Logf("[HOOK] FF2425 chain null target for %s @ 0x%llX",
+                     name, static_cast<unsigned long long>(site));
+                return false;
+            }
+            const ChainAttempt res = TryChainRel32OverExternal(
+                arena, h, name, site, 7U, prevTarget, detour, out_orig, "FF2425");
+            if (res == ChainAttempt::Ok) return true;
+            if (res == ChainAttempt::Retry) continue;
+            return false;
+        }
+
+        // Case 6: Already hooked with 12-byte mov rax, imm64; jmp rax (48 B8 <imm64> FF E0).
+        if (code[0] == 0x48U && code[1] == 0xB8U && code[10] == 0xFFU && code[11] == 0xE0U) {
+            std::memcpy(h.orig, code, 12U);
+            std::uintptr_t prevTarget = 0U;
+            std::memcpy(&prevTarget, h.orig + 2, sizeof(prevTarget));
+            if (!prevTarget) {
+                Logf("[HOOK] MOVRAX chain null target for %s @ 0x%llX",
+                     name, static_cast<unsigned long long>(site));
+                return false;
+            }
+            const ChainAttempt res = TryChainRel32OverExternal(
+                arena, h, name, site, 12U, prevTarget, detour, out_orig, "MOVRAX");
+            if (res == ChainAttempt::Ok) return true;
+            if (res == ChainAttempt::Retry) continue;
+            return false;
         }
 
         LogPrologueMismatchBytes(name, site, code);
