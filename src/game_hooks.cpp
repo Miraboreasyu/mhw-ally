@@ -137,6 +137,34 @@ constexpr std::uint8_t kPrologueUEnemyLifeRideRequest[16] = {
 constexpr std::uint8_t kPrologueCBtnMsgCancelSlot1[16] = {
     0x40, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0xB9, 0x34, 0x02, 0x00, 0x00, 0x02, 0x48, 0x8B, 0xD9
 };
+constexpr std::uint8_t kPrologueSActBtnMove[15] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x57, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSActBtnPushCandidate[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueSActBtnHudReset[14] = {
+    0x33, 0xC0, 0x48, 0xC7, 0x41, 0x20, 0x00, 0x00, 0x80, 0x3F, 0x48, 0x89, 0x41, 0x18
+};
+constexpr std::uint8_t kPrologueSActBtnHudSetVis[14] = {
+    0x4C, 0x8B, 0x41, 0x30, 0x4D, 0x85, 0xC0, 0x74, 0x1E, 0x41, 0xF6, 0x40, 0x0C, 0x0E
+};
+constexpr std::uint8_t kPrologueSMhGuiActBtnBlocked[16] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0xB9, 0x92, 0x47, 0x01, 0x00, 0x00, 0x48, 0x8B, 0xD9
+};
+constexpr std::uint8_t kPrologueSMhGuiActBtnCycleIcon[18] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xA9, 0x48, 0x81, 0xEC, 0xF0, 0x00, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSInputActBtnCycle[14] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0xD9, 0x8B, 0xD1, 0x48, 0x8B, 0x0D, 0x87
+};
+constexpr std::uint8_t kPrologueSItemCanAddItem[14] = {
+    0x40, 0x56, 0x48, 0x83, 0xEC, 0x30, 0x8B, 0xF1, 0x81, 0xF9, 0xCC, 0x00, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSOtomoActBtnPopup[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
+};
+
 constexpr std::uint8_t kPrologueSActBtnUnregister[17] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00, 0x80, 0x79, 0x30, 0x00
 };
@@ -393,6 +421,15 @@ InlineHook g_hk_uem_detach_parts_on_message;
 InlineHook g_hk_uenemy_life_ride_request;
 InlineHook g_hk_cbtnmsg_cancel_slot1;
 InlineHook g_hk_sactbtn_unregister;
+InlineHook g_hk_sactbtn_move;
+InlineHook g_hk_sactbtn_push_candidate;
+InlineHook g_hk_sactbtn_hud_reset;
+InlineHook g_hk_sactbtn_hud_set_vis;
+InlineHook g_hk_smhgui_actbtn_blocked;
+InlineHook g_hk_smhgui_actbtn_cycle_icon;
+InlineHook g_hk_sinput_actbtn_cycle;
+InlineHook g_hk_sitem_can_add_item;
+InlineHook g_hk_sotomo_actbtn_popup;
 InlineHook g_hk_splayer_reg_stick_shell;
 InlineHook g_hk_save_set_tutorial_bit;
 InlineHook g_hk_ushell_setbomb_detonate;
@@ -496,6 +533,13 @@ FnUnitOnMessage_t         g_orig_uem_detach_parts_on_message = nullptr;
 FnUEnemyLifeRideReq_t     g_orig_uenemy_life_ride_request    = nullptr;
 FnVoidPtr_t               g_orig_cbtnmsg_cancel_slot1        = nullptr;
 FnSActBtnUnregister_t     g_orig_sactbtn_unregister          = nullptr;
+FnVoidPtr_t g_orig_sactbtn_move = nullptr;
+FnSActBtnPushCand_t g_orig_sactbtn_push_candidate = nullptr;
+FnVoidPtr_t g_orig_sactbtn_hud_reset = nullptr;
+FnUPlayerU8_t g_orig_smhgui_actbtn_blocked = nullptr;
+FnSPlayerNotifyHitB_t g_orig_smhgui_actbtn_cycle_icon = nullptr;
+FnSItemCanAddItem_t g_orig_sitem_can_add_item = nullptr;
+FnSOtomoActBtnPopup_t g_orig_sotomo_actbtn_popup = nullptr;
 FnSPlayerRegStickShell_t  g_orig_splayer_reg_stick_shell     = nullptr;
 FnSaveSetTutorialBit_t    g_orig_save_set_tutorial_bit       = nullptr;
 FnUShellSetBombDetonate_t g_orig_ushell_setbomb_detonate     = nullptr;
@@ -1385,6 +1429,78 @@ void __fastcall Detour_CBtnMsgCancelSlot1(void* btnMsg) {
     g_orig_cbtnmsg_cancel_slot1(btnMsg);
 }
 
+void __fastcall Detour_SActBtnMove(void* sActBtn) {
+    DetourActiveGuard guard;
+    g_orig_sactbtn_move(sActBtn);
+    RunAllySActBtnMove(sActBtn, g_orig_sactbtn_move);
+}
+
+void __fastcall Detour_SActBtnPushCandidate(void* sActBtn, void* passiveObj, const float* pos3) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) {
+        CaptureAllyActBtnCandidate(passiveObj, pos3);
+        return;
+    }
+    g_orig_sactbtn_push_candidate(sActBtn, passiveObj, pos3);
+}
+
+void __fastcall Detour_SActBtnHudReset(void* hud) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) g_orig_sactbtn_hud_reset(hud);
+}
+
+void __fastcall Detour_SActBtnHudSetVis(void* hud, std::uint8_t visible) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext() || !hud) return;
+    void* unit = CRefAt<void*>(hud, 0x30U);
+    if (!unit || !IsUnitLive(unit)) return;
+    auto& flags = RefAt<std::uint32_t>(unit, 0x14U);
+    if (visible != 0U) flags |= 0x10U;
+    else flags &= ~0x10U;
+}
+
+std::uint8_t __fastcall Detour_SMhGuiActBtnBlocked(void* sGui) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return 1U;
+    return g_orig_smhgui_actbtn_blocked(sGui);
+}
+
+void __fastcall Detour_SMhGuiActBtnCycleIcon(void* sGui, std::uint32_t dir) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) g_orig_smhgui_actbtn_cycle_icon(sGui, dir);
+}
+
+std::uint8_t __fastcall Detour_SInputActBtnCycle(std::uint32_t actionIdx) {
+    DetourActiveGuard guard;
+    if (IsInAllyExecContext()) return 0U;
+    if (void* sPad = ReadGlobalPtr(g_base, kRvaGlobalSMhPad)) {
+        if (EngineFn<FnSMhPadIsAction_t>(g_base, kRvaFnSMhPadIsActionTrig)(sPad, actionIdx, 0) != 0U) return 1U;
+    }
+    if (void* sKb = ReadGlobalPtr(g_base, kRvaGlobalSMhKb)) {
+        if (EngineFn<FnSMhKbMouseAction_t>(g_base, kRvaFnSMhKbIsActionTrig)(sKb, actionIdx) != 0U) return 1U;
+    }
+    if (void* sMouse = ReadGlobalPtr(g_base, kRvaGlobalSMhMouse)) {
+        if (EngineFn<FnSMhKbMouseAction_t>(g_base, kRvaFnSMhMouseIsActionTrig)(sMouse, actionIdx) != 0U) return 1U;
+    }
+    return 0U;
+}
+
+std::uint8_t __fastcall Detour_SItemCanAddItem(std::uint32_t itemId) {
+    DetourActiveGuard guard;
+    if (IsInAllyPouchContext() && g_cfg.use_virtual_pouch.load(std::memory_order_relaxed)) {
+        if (itemId == 0xCCU || itemId == 0x6F5U) return 1U;
+        const std::int32_t maxStack = EngineFn<FnItemGetMaxStack_t>(g_base, kRvaFnItemGetMaxStack)(itemId);
+        return (maxStack <= 0 || g_ally_pouch.GetCount(itemId) < static_cast<std::uint32_t>(maxStack)) ? 1U : 0U;
+    }
+    return g_orig_sitem_can_add_item(itemId);
+}
+
+void __fastcall Detour_SOtomoActBtnPopup(void* sOtomo, std::uint32_t p2, std::uint32_t p3,
+                                       std::uint8_t p4, std::uint8_t p5) {
+    DetourActiveGuard guard;
+    if (!IsInAllyExecContext()) g_orig_sotomo_actbtn_popup(sOtomo, p2, p3, p4, p5);
+}
+
 void __fastcall Detour_SActBtnUnregister(void* sActBtn, void* passiveObj) {
     DetourActiveGuard guard;
     OnSActBtnUnregister(passiveObj);
@@ -2101,6 +2217,15 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_ushell_setbomb_detonate) && allRestored;
     allRestored = RemoveHook(g_hk_save_set_tutorial_bit) && allRestored;
     allRestored = RemoveHook(g_hk_splayer_reg_stick_shell) && allRestored;
+    allRestored = RemoveHook(g_hk_sotomo_actbtn_popup) && allRestored;
+    allRestored = RemoveHook(g_hk_sitem_can_add_item) && allRestored;
+    allRestored = RemoveHook(g_hk_sinput_actbtn_cycle) && allRestored;
+    allRestored = RemoveHook(g_hk_smhgui_actbtn_cycle_icon) && allRestored;
+    allRestored = RemoveHook(g_hk_smhgui_actbtn_blocked) && allRestored;
+    allRestored = RemoveHook(g_hk_sactbtn_hud_set_vis) && allRestored;
+    allRestored = RemoveHook(g_hk_sactbtn_hud_reset) && allRestored;
+    allRestored = RemoveHook(g_hk_sactbtn_push_candidate) && allRestored;
+    allRestored = RemoveHook(g_hk_sactbtn_move) && allRestored;
     allRestored = RemoveHook(g_hk_sactbtn_unregister) && allRestored;
     allRestored = RemoveHook(g_hk_cbtnmsg_cancel_slot1) && allRestored;
     allRestored = RemoveHook(g_hk_uenemy_life_ride_request) && allRestored;
@@ -2472,6 +2597,58 @@ bool InstallAllHooks() {
         kPrologueSActBtnUnregister, sizeof(kPrologueSActBtnUnregister),
         reinterpret_cast<void*>(&Detour_SActBtnUnregister),
         reinterpret_cast<void**>(&g_orig_sactbtn_unregister));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_sactbtn_move, "sActBtn::move", g_base + kRvaHookSActBtnMove,
+        kPrologueSActBtnMove, sizeof(kPrologueSActBtnMove),
+        reinterpret_cast<void*>(&Detour_SActBtnMove),
+        reinterpret_cast<void**>(&g_orig_sactbtn_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_sactbtn_push_candidate, "sActBtn::pushCandidate", g_base + kRvaHookSActBtnPushCandidate,
+        kPrologueSActBtnPushCandidate, sizeof(kPrologueSActBtnPushCandidate),
+        reinterpret_cast<void*>(&Detour_SActBtnPushCandidate),
+        reinterpret_cast<void**>(&g_orig_sactbtn_push_candidate));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_sactbtn_hud_reset, "sActBtnHud::reset", g_base + kRvaHookSActBtnHudReset,
+        kPrologueSActBtnHudReset, sizeof(kPrologueSActBtnHudReset),
+        reinterpret_cast<void*>(&Detour_SActBtnHudReset),
+        reinterpret_cast<void**>(&g_orig_sactbtn_hud_reset));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_sactbtn_hud_set_vis, "sActBtnHud::setVis", g_base + kRvaHookSActBtnHudSetVis,
+        kPrologueSActBtnHudSetVis, sizeof(kPrologueSActBtnHudSetVis),
+        reinterpret_cast<void*>(&Detour_SActBtnHudSetVis));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhgui_actbtn_blocked, "sMhGUI::actBtnBlocked", g_base + kRvaHookSMhGuiActBtnBlocked,
+        kPrologueSMhGuiActBtnBlocked, sizeof(kPrologueSMhGuiActBtnBlocked),
+        reinterpret_cast<void*>(&Detour_SMhGuiActBtnBlocked),
+        reinterpret_cast<void**>(&g_orig_smhgui_actbtn_blocked));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhgui_actbtn_cycle_icon, "sMhGUI::actBtnCycleIcon", g_base + kRvaHookSMhGuiActBtnCycleIcon,
+        kPrologueSMhGuiActBtnCycleIcon, sizeof(kPrologueSMhGuiActBtnCycleIcon),
+        reinterpret_cast<void*>(&Detour_SMhGuiActBtnCycleIcon),
+        reinterpret_cast<void**>(&g_orig_smhgui_actbtn_cycle_icon));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_sinput_actbtn_cycle, "sInput::actBtnCycle", g_base + kRvaHookSInputActBtnCycle,
+        kPrologueSInputActBtnCycle, sizeof(kPrologueSInputActBtnCycle),
+        reinterpret_cast<void*>(&Detour_SInputActBtnCycle));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_sitem_can_add_item, "sItem::canAddItem", g_base + kRvaHookSItemCanAddItem,
+        kPrologueSItemCanAddItem, sizeof(kPrologueSItemCanAddItem),
+        reinterpret_cast<void*>(&Detour_SItemCanAddItem),
+        reinterpret_cast<void**>(&g_orig_sitem_can_add_item));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_sotomo_actbtn_popup, "sOtomo::showActBtnPopup", g_base + kRvaHookSOtomoActBtnPopup,
+        kPrologueSOtomoActBtnPopup, sizeof(kPrologueSOtomoActBtnPopup),
+        reinterpret_cast<void*>(&Detour_SOtomoActBtnPopup),
+        reinterpret_cast<void**>(&g_orig_sotomo_actbtn_popup));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_splayer_reg_stick_shell, "sPlayer::regStickShell", g_base + kRvaHookSPlayerRegStickShell,

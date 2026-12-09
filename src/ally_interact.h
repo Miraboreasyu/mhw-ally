@@ -4,6 +4,8 @@
 //  Scene Object Interaction (Wingdrake / Slinger / Gather / Carve / Camp / Wedge) & Isolation
 // ============================================================================
 
+#include "engine_1523.h"
+
 #include <cstdint>
 
 namespace mhw_ally {
@@ -26,11 +28,9 @@ void ResetAllyInteractState();
 // (safe to call on replay restart so Ally gets a fresh quota for finite nodes).
 void ResetAllyInteractQuotas();
 
-// Scan sActBtn::Instance (under mCS) around ally and dispatch best safe target directly
-// into ally's PlMaster transition caches + cButtonMessage slots (zero host HUD/gimmick mutation).
-// Must be called AFTER Pass 2 cButtonMessage::resetPerFrame (0x14179F4B0), e.g. in EndFrame.
-// frameInput may be nullptr (defaults to kInteractPolicyDefault / persistent config).
-void TickAllySceneInteract(void* ally, void* ctrl, const AllyFrameInput* frameInput = nullptr);
+void PrepareAllyInteractFrame(void* ally, const AllyFrameInput* frameInput);
+void CaptureAllyActBtnCandidate(void* passiveObj, const float* pos3);
+void RunAllySActBtnMove(void* sActBtn, FnVoidPtr_t origMove);
 
 // Hook helpers called from game_hooks.cpp detours.
 // Bool handlers return true if the call was handled/suppressed for ally (caller must NOT call original).

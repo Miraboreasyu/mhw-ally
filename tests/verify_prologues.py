@@ -41,8 +41,62 @@ CALLER_TABLES_H = os.path.join(SRC_DIR, "caller_tables.h")
 GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
 
 # (display_name, rva, expected_bytes, hook_kind)
-# 108 hooks: 90 Trampoline and 18 DirectReplace.
+# 117 hooks: 97 Trampoline and 20 DirectReplace.
 PROLOGUES = [
+    (
+        "sActBtn::move",
+        0x1A42F50,
+        bytes([0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x57, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00]),
+        "Trampoline",
+    ),
+    (
+        "sActBtn::pushCandidate",
+        0x1A43690,
+        bytes([0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x20]),
+        "Trampoline",
+    ),
+    (
+        "sActBtnHud::reset",
+        0x0CE4680,
+        bytes([0x33, 0xC0, 0x48, 0xC7, 0x41, 0x20, 0x00, 0x00, 0x80, 0x3F, 0x48, 0x89, 0x41, 0x18]),
+        "Trampoline",
+    ),
+    (
+        "sActBtnHud::setVis",
+        0x0CE4780,
+        bytes([0x4C, 0x8B, 0x41, 0x30, 0x4D, 0x85, 0xC0, 0x74, 0x1E, 0x41, 0xF6, 0x40, 0x0C, 0x0E]),
+        "DirectReplace",
+    ),
+    (
+        "sMhGUI::actBtnBlocked",
+        0x1ADF560,
+        bytes([0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0xB9, 0x92, 0x47, 0x01, 0x00, 0x00, 0x48, 0x8B, 0xD9]),
+        "Trampoline",
+    ),
+    (
+        "sMhGUI::actBtnCycleIcon",
+        0x1AE4230,
+        bytes([0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xA9, 0x48, 0x81, 0xEC, 0xF0, 0x00, 0x00, 0x00]),
+        "Trampoline",
+    ),
+    (
+        "sInput::actBtnCycle",
+        0x18BCDC0,
+        bytes([0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0xD9, 0x8B, 0xD1, 0x48, 0x8B, 0x0D, 0x87]),
+        "DirectReplace",
+    ),
+    (
+        "sItem::canAddItem",
+        0x1897D00,
+        bytes([0x40, 0x56, 0x48, 0x83, 0xEC, 0x30, 0x8B, 0xF1, 0x81, 0xF9, 0xCC, 0x00, 0x00, 0x00]),
+        "Trampoline",
+    ),
+    (
+        "sOtomo::showActBtnPopup",
+        0x1B37640,
+        bytes([0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18]),
+        "Trampoline",
+    ),
     (
         "sPlayer::getMainPlayer",
         0x1B42010,
@@ -736,8 +790,13 @@ VTABLE_ONLY_HOOK_RVAS = {
     0x1FA11A0,  # uMhCamera::move
 }
 
-# 185 engine call targets from engine_1523.h.
+# 183 engine call targets from engine_1523.h.
 CALL_TARGETS = [
+    ("PassiveObject::check", 0x13E61D0),
+    ("cEmPopHolder::canCarve", 0x0AFE450),
+    ("sMhPad::isActionTrig", 0x1B16860),
+    ("sMhKb::isActionTrig", 0x0485D40),
+    ("sMhMouse::isActionTrig", 0x0489550),
     ("sPlayer::allocSlot", 0x1B454F0),
     ("sPlayer::GetAvailablePlayerIndex", 0x1B417C0),
     ("sPlayer::submitTickets", 0x1B485B0),
@@ -816,13 +875,10 @@ CALL_TARGETS = [
     ("uPlayer::isBoundOrMounted", 0x1F5ACB0),
     ("uPlayer::canAutoSheathe", 0x20394D0),
     ("uUnit::getCurrentActionFlags", 0x1BFF6F0),
-    ("statusMgr::slingerCapBonus", 0x11C2670),
     ("cmdCtrl::isAllowedA", 0x1230000),
     ("cpHmDamageCheck::reduceStun", 0x121C880),
     ("cUserData::getPouchSize", 0x1355A80),
     ("cUserData::getPouchSlot", 0x13558E0),
-    ("cTransPopEm::match", 0x0EF4E40),
-    ("cTransPopPickup::match", 0x0EF55B0),
     ("cpStamina::getRuntimeMax", 0x0F246E0),
     ("PlMaster::transFilter", 0x1196260),
     ("cpStamina::getCap", 0x12FDAF0),
@@ -832,8 +888,6 @@ CALL_TARGETS = [
     ("LifeRideManager::getRider", 0x1680200),
     ("LifeRideManager::attach", 0x16B2C40),
     ("uPlayer::canSprintCancel", 0x1782460),
-    ("cButtonMessage::set4", 0x179F810),
-    ("cButtonMessage::set1", 0x179F920),
     ("rItemData::getMaxStack", 0x18974D0),
     ("uPlayer::getSkillParamI32", 0x1922190),
     ("WideRange::checkArea", 0x19A3220),
@@ -879,8 +933,6 @@ CALL_TARGETS = [
     ("rLayeredArmor::getEntry", 0x1672160),
     ("cMantle::isPlus", 0x1672C20),
     ("uPlayer::isClawAim", 0x1782590),
-    ("cButtonMessage::set2", 0x179F870),
-    ("uPlayer::canBypassMsg3", 0x17C5A60),
     ("rItemMake::getEntry", 0x18973E0),
     ("rItemMake::getCount", 0x1897400),
     ("Bow::coatingIdxToItemId", 0x1980190),
@@ -1221,7 +1273,7 @@ def main() -> int:
         print(f"[FAIL] Unclassified kRva* constants in engine_1523.h: {sorted(unaccounted)}")
         ok = False
 
-    # 1. Cross-check kRvaHook* set vs PROLOGUES (108 hooks)
+    # 1. Cross-check kRvaHook* set vs PROLOGUES (117 hooks)
     prologue_by_rva = {rva: (name, exp, kind) for name, rva, exp, kind in PROLOGUES}
     if len(prologue_by_rva) != len(PROLOGUES):
         print("[FAIL] Duplicate RVA inside PROLOGUES list")
@@ -1234,7 +1286,7 @@ def main() -> int:
         )
         ok = False
 
-    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (185 call targets)
+    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (183 call targets)
     call_rva_set = {rva for _, rva in CALL_TARGETS}
     if len(call_rva_set) != len(CALL_TARGETS):
         print("[FAIL] Duplicate RVA inside CALL_TARGETS list")
@@ -1356,7 +1408,7 @@ def main() -> int:
     else:
         ok = False
 
-    # 5. Verify all 185 call targets have valid non-padding bytes in .text
+    # 5. Verify all 183 call targets have valid non-padding bytes in .text
     bad_calls = 0
     for name, rva in CALL_TARGETS:
         off = (IMAGE_BASE + rva) - TEXT_VA

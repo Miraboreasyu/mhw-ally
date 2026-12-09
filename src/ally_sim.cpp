@@ -25,7 +25,7 @@ thread_local bool  tl_in_ally_move    = false;
 thread_local bool  tl_use_virtual_cam = false;
 thread_local float tl_virtual_cam_yaw = 0.0f;
 
-// Main-thread per-frame cached input (consumed in RunAllyPostLateMove for TickAllySceneInteract)
+// Main-thread per-frame cached input used by late move and scene interaction.
 // and monotonic observation sequence / sim time.
 AllyFrameInput g_last_frame_input{};
 std::uint64_t  g_obs_frame_seq    = 0ULL;
@@ -2961,8 +2961,6 @@ void RunAllyPostLateMove(void* ally) {
     // Runs every normal gameplay frame right after uPlayer::lateMove (0x1420402D0) returns:
     // - Both mainPl & ally have finished Pass 1 (uPlayer::move) and ally has finished PlMaster::postMove
     //   AND cButtonMessage::resetPerFrame (0x14179F4B0).
-    // - ctrl+0x4E10/0x4E60 & ctrl+0x4E68/0x4EA8 transition caches are still populated, and any slot1/slot4
-    //   state armed by TickAllySceneInteract survives directly into next frame's cActionController update.
     ClearAllyMoveFlag();
     if (!ally || g_shutting_down.load(std::memory_order_acquire) || !IsUnitLive(ally)) {
         return;
@@ -2984,9 +2982,7 @@ void RunAllyPostLateMove(void* ally) {
              g_cfg.mirror_sync_slinger.load(std::memory_order_relaxed) ? 1 : 0);
     }
 
-    // Stage 2.5 / P0.5: run scene-object interaction AFTER 0x14179F4B0 resetPerFrame while ctrl+0x4E10/0x4E68/0x4CA0
-    // transition caches are still populated, and BEFORE Mirror transform/slinger sync.
-    TickAllySceneInteract(ally, ctrl, &g_last_frame_input);
+    PrepareAllyInteractFrame(ally, &g_last_frame_input);
 
     // Tick Ally's native cPlCameraController (0x1412A0530) at MoveLine 0x0A post-late phase,
     // matching Host's 0x142047A70 -> 0x1411A9AB0 order BEFORE MoveLine 0x10 uMhCamera::move.
