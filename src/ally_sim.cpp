@@ -1259,12 +1259,7 @@ void InvokeAllySlingerAimFlags(LocalPlayerContext& ctx, void* ctrl) {
     if (!HasLiveAllyCamera(ctx)) return;
 
     SimContextScope execScope(&ctx);
-    void* const gui = ReadGlobalPtr(g_base, kRvaGlobalSMhGui);
-    const std::uint8_t reticleFlag = gui ? CRefAt<std::uint8_t>(gui, kOffSMhGuiSlingerReticleFlag) : std::uint8_t{0};
     EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterUpdateSlingerAimFlags)(ctrl);
-    if (gui) {
-        RefAt<std::uint8_t>(gui, kOffSMhGuiSlingerReticleFlag) = reticleFlag;
-    }
 }
 
 void DeliverLocalWideRange(LocalPlayerContext& ctx, void* caster, void* target) {
@@ -2539,6 +2534,10 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
     if (void* pEec0 = CRefAt<void*>(ally, kOffUPlayerSlingerEquip)) {
         RefAt<std::uint32_t>(pEec0, 8U) = 0U;
     }
+    if (void* spacial = ReadGlobalPtr(g_base, kRvaGlobalSWwiseSpacialData)) {
+        RefAt<std::uint32_t>(ally, kOffUPlayerWwiseSpatialParam) =
+            CRefAt<std::uint32_t>(spacial, kOffSWwiseSpacialZoneParam);
+    }
 
     if (void* stamMgr = CRefAt<void*>(ally, kOffUPlayerStaminaMgr)) {
         void* sQuest = ReadGlobalPtr(g_base, kRvaGlobalSQuest);
@@ -2555,10 +2554,6 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
             setFlag(ally, 0x9EU);
         } else {
             RefAt<std::uint8_t>(stamMgr, 0x69U) = inTraining ? 0U : 1U;
-        }
-        if (inTraining) {
-            const float maxStam = CRefAt<float>(stamMgr, kOffStamMgrRuntimeMax);
-            if (maxStam > 0.0f) RefAt<float>(stamMgr, 0x6CU) = maxStam;
         }
     }
 
@@ -2650,7 +2645,6 @@ void __fastcall Detour_AllyPlMasterUpdate(void* ctrl) {
     }
 
     const bool hasLiveCam = HasLiveAllyCamera(ctx);
-    RefAt<std::uint8_t>(ally, kOffUPlayerRumbleFlag) = 1U;
 
     if (in.use_host_aim && mainPl) {
         if (!hasLiveCam) {
@@ -2997,13 +2991,14 @@ void RunAllyPostLateMove(LocalPlayerContext& ctx, void* ally) {
     // matching Host's 0x142047A70 -> 0x1411A9AB0 order BEFORE MoveLine 0x10 uMhCamera::move.
     if (HasLiveAllyCamera(ctx)) {
         SimContextScope execScope(&ctx);
-        RefAt<std::uint8_t>(ally, kOffUPlayerRumbleFlag) = 1U;
         if (!IsSlotUsingLiveHostInput(ctx)) {
             std::memset(static_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
                         0, 0x28U);
         }
         EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlCamCtrlMove)(
             reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl);
+        EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlFilterEvtCtrlMove)(
+            reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterFilterEvtCtrl);
     }
 
     // Mirror post-lateMove state alignment after both host & ally complete this frame's move

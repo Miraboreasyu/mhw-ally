@@ -10,8 +10,9 @@ namespace mhw_ally {
 namespace {
 
 SRWLOCK g_tracked_hud_lock = SRWLOCK_INIT;
-void* g_tracked_hud[6] = {};
 constexpr auto kFirstTrackedKind = static_cast<std::size_t>(HudUnitKind::Gauge);
+void* g_tracked_hud[static_cast<std::size_t>(HudUnitKind::Slinger) - kFirstTrackedKind + 1U] = {};
+void* g_last_slinger_player = nullptr;
 
 void* GetUnitRefManager() {
     return EngineFn<FnCUnitRefGetMgr_t>(g_base, kRvaFnCUnitRefGetMgr)();
@@ -132,6 +133,22 @@ void RebindBowgunLockOn(void* gui, void* targetPl) {
     for (auto offset : kControls) RebindRawPlayerPtr(gui, offset + 0x58U, targetPl);
 }
 
+void RebindSlinger(void* gui, void* targetPl) {
+    AcquireSRWLockExclusive(&g_tracked_hud_lock);
+    const bool changed = g_last_slinger_player != targetPl;
+    g_last_slinger_player = targetPl;
+    ReleaseSRWLockExclusive(&g_tracked_hud_lock);
+    if (!changed) return;
+
+    void* holder = static_cast<std::uint8_t*>(targetPl) + kOffUPlayerSlingerHolder;
+    const std::uint32_t slingerType = CRefAt<std::uint32_t>(holder, kOffSlingerHolderType);
+    const std::int32_t curAmmo = (slingerType < 0x28U)
+        ? CRefAt<std::int32_t>(holder, 0x10U + static_cast<std::size_t>(slingerType) * 0x18U) : 0;
+    const std::uint8_t inf = CRefAt<std::uint8_t>(holder, kOffSlingerHolderInfFlag);
+    const std::int32_t mode = (curAmmo > 0 || inf != 0U) ? 0 : 3;
+    EngineFn<FnUGuiHudSlingerApplyMsg_t>(g_base, kRvaHookUGuiHudSlingerApplyMsg)(gui, holder, mode);
+}
+
 } // namespace
 
 HudUnitKind ClassifyHudUnit(const void* gui) noexcept {
@@ -141,21 +158,22 @@ HudUnitKind ClassifyHudUnit(const void* gui) noexcept {
     case kRvaVftUGuiHudGauge: return HudUnitKind::Gauge;
     case kRvaVftUGuiHudExGauge: return HudUnitKind::ExGauge;
     case kRvaVftUGuiHudItemWindow: return HudUnitKind::ItemWindow;
+    case kRvaVftUGuiHudLockOn: return HudUnitKind::LockOn;
+    case kRvaVftUGuiHudWeaponLockOn: return HudUnitKind::WeaponLockOn;
     case kRvaVftUGuiHudBowLockOn: return HudUnitKind::BowLockOn;
     case kRvaVftUGuiHudBowgunLockOn: return HudUnitKind::BowgunLockOn;
     case kRvaVftUGuiHudRodLockOn: return HudUnitKind::RodLockOn;
+    case kRvaVftUGuiHudTargetCamera: return HudUnitKind::TargetCamera;
+    case kRvaVftUGuiHudSlinger: return HudUnitKind::Slinger;
     case kRvaVftUGuiHudItemRingShortcut:
     case kRvaVftUGuiHudItemRingShortcutPC:
-    case kRvaVftUGuiHudSlinger:
     case kRvaVftUGuiHudRadar:
     case kRvaVftUGuiHudName:
     case kRvaVftUGuiHudNameHead:
     case kRvaVftUGuiHudIconHead:
     case kRvaVftUGuiHudOperations:
-    case kRvaVftUGuiHudLockOn:
-    case kRvaVftUGuiHudWeaponLockOn:
     case kRvaVftUGuiHudBallistaLockOn:
-    case kRvaVftUGuiHudTargetCamera:
+    case kRvaVftUGuiHudTrialList:
     case kRvaVftUGuiHudPopIcon:
     case kRvaVftUGuiHudPopInfo:
     case kRvaVftUGuiHudRideGauge:
@@ -176,7 +194,8 @@ void PrepareHudUnitForFocus(void* gui, HudUnitKind kind, LocalPlayerContext& tar
     g_tracked_hud[index] = gui;
     ReleaseSRWLockExclusive(&g_tracked_hud_lock);
 
-    if (CRefAt<std::int32_t>(gui, kOffUMhGuiState) == 0) return;
+    if ((kind == HudUnitKind::ItemWindow || kind == HudUnitKind::Slinger) &&
+        CRefAt<std::int32_t>(gui, kOffUMhGuiState) == 0) return;
     void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
     void* targetPl = targetCtx.IsHost() ? GetHostMainPlayer(sPl)
                                        : targetCtx.identity.player.load(std::memory_order_acquire);
@@ -193,14 +212,24 @@ void PrepareHudUnitForFocus(void* gui, HudUnitKind kind, LocalPlayerContext& tar
     case HudUnitKind::ItemWindow:
         RebindItemWindow(base, targetPl, targetCtx);
         break;
+    case HudUnitKind::LockOn:
+        if (CRefAt<void*>(gui, 0x2900U) != targetPl) {
+            AssignUnitRef(GetUnitRefManager(), targetPl, base + 0x2900U);
+        }
+        RefAt<void*>(gui, 0x28F8U) = static_cast<std::uint8_t*>(targetPl) + kOffUPlayerAimRay;
+        break;
+    case HudUnitKind::WeaponLockOn:
     case HudUnitKind::BowLockOn:
+    case HudUnitKind::BowgunLockOn:
     case HudUnitKind::RodLockOn:
-        if (NeedsPlayerRebind(gui, 0x28F0U, targetPl)) {
+    case HudUnitKind::TargetCamera:
+        if (CRefAt<void*>(gui, 0x28F0U) != targetPl) {
             AssignUnitRef(GetUnitRefManager(), targetPl, base + 0x28F0U);
         }
+        if (kind == HudUnitKind::BowgunLockOn) RebindBowgunLockOn(gui, targetPl);
         break;
-    case HudUnitKind::BowgunLockOn:
-        RebindBowgunLockOn(gui, targetPl);
+    case HudUnitKind::Slinger:
+        RebindSlinger(gui, targetPl);
         break;
     default:
         break;
@@ -230,6 +259,7 @@ void RebindAllTrackedHudToHost() {
 void ClearTrackedHudUnits() noexcept {
     AcquireSRWLockExclusive(&g_tracked_hud_lock);
     for (auto& gui : g_tracked_hud) gui = nullptr;
+    g_last_slinger_player = nullptr;
     ReleaseSRWLockExclusive(&g_tracked_hud_lock);
 }
 

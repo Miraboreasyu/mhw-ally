@@ -7,7 +7,8 @@ namespace mhw_ally {
 struct LocalPlayerContext;
 
 enum class HudUnitKind : std::uint8_t {
-    None, Dynamic, Gauge, ExGauge, ItemWindow, BowLockOn, BowgunLockOn, RodLockOn
+    None, Dynamic, Gauge, ExGauge, ItemWindow, LockOn, WeaponLockOn, BowLockOn, BowgunLockOn, RodLockOn,
+    TargetCamera, Slinger
 };
 
 HudUnitKind ClassifyHudUnit(const void* gui) noexcept;

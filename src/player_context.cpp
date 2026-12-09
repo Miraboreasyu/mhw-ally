@@ -408,6 +408,15 @@ LocalPlayerContext* LocalPlayerRegistry::FindAllyByCam(const void* handle) noexc
     return nullptr;
 }
 
+LocalPlayerContext* LocalPlayerRegistry::FindAllyByObjColl(const void* objColl) noexcept {
+    if (!objColl) return nullptr;
+    for (std::size_t slot = kPrimaryAllySlotId; slot < kMaxLocalPlayers; ++slot) {
+        auto& ctx = contexts_[slot];
+        if (ctx.cam_col.obj_coll.load(std::memory_order_acquire) == objColl) return &ctx;
+    }
+    return nullptr;
+}
+
 LocalPlayerContext* LocalPlayerRegistry::FindActiveAllyByCam(const void* handle) noexcept {
     if (!handle) return nullptr;
     for (std::size_t i = kPrimaryAllySlotId; i < kMaxLocalPlayers; ++i) {

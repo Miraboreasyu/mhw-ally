@@ -18,13 +18,13 @@ constexpr bool IsStrictlySortedU32(const std::uint32_t* arr, std::size_t n) {
     return true;
 }
 
-// 125 exact return-address RVAs (`call 0x1419A5610 + 5`) where uPlayer::getHmControllerIfMainPlayer
+// 116 exact return-address RVAs (`call 0x1419A5610 + 5`) where uPlayer::getHmControllerIfMainPlayer
 // MUST return nullptr for g_ally.player:
-//  - Pure-camera cPlCameraController (+0x1410) & camera cActionController (+0x32D8) callers (55 entries)
+//  - Pure-camera cPlCameraController (+0x1410) & camera cActionController (+0x32D8) callers
 //    are now unblocked because Ally owns a live off-screen uMhCamera + initialized cPlCameraController.
-//  - Isolates screen filters, CL_player vignette/lights, controller rumble, sMhGUI/sChat/sQuest/save,
+//  - Isolates global filter/pad updates, CL_player vignette/lights, controller rumble, sMhGUI/sChat/sQuest/save,
 //    Yokuryu/hub cam, global sMhCamera/sMhCamera-dependent helpers (0x10A923DU, 0x2034DF2U, 0x2038346U,
-//    0x2041C69U, 0x2041EBDU), reticle/fade (0x203C119U), bowgun recoil, DAT_14500DF70 writes, and net packets.
+//    0x2041C69U, 0x2041EBDU), reticle/fade (0x203C119U), bowgun init, DAT_14500DF70 writes, and net packets.
 constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x0283C82U, // fn 0x0283C50: UI/stage helper
     0x0286299U, // fn 0x0286270: sMhGUI area helper
@@ -58,7 +58,6 @@ constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x1755882U, // fn 0x1755640: pad vib
     0x1757D6CU, // fn 0x1757CC0: net 0x119fce0
     0x1774B10U, // fn 0x1774900: BGM/light 0x11a0dd0
-    0x17820ADU, // fn 0x17820A0: hub 0x11947a0
     0x1783C28U, // fn 0x1783BA0: GUI/hub 0x11947a0
     0x1784FA1U, // fn 0x1784EC0: GUI/hub 0x11947a0
     0x1786D51U, // fn 0x1786A80: cam/light +0x4700 0x1195190
@@ -87,11 +86,6 @@ constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x1AEA21CU, // fn 0x1AEA0F0: sMhGUI radial item
     0x1AEA2E9U, // fn 0x1AEA0F0: sMhGUI radial item
     0x1AEA333U, // fn 0x1AEA0F0: sMhGUI radial item
-    0x1B19A4DU, // fn 0x1B19A30: render/filter chunk_141
-    0x1B19B5DU, // fn 0x1B19B40: render/filter chunk_141
-    0x1B19C7DU, // fn 0x1B19C60: filter event +0x10d8
-    0x1B19D2AU, // fn 0x1B19D00: render/filter chunk_141
-    0x1B19DCAU, // fn 0x1B19DA0: render/filter chunk_141
     0x1B28788U, // fn 0x1B28180: GUI/pad chunk_141
     0x1B3CEECU, // fn 0x1B3CE90: sPlayer UI chunk_141
     0x1BC2CC5U, // fn 0x1BC2A90: sMhGUI chunk_143
@@ -120,7 +114,6 @@ constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x1ECF59AU, // fn 0x1ECF4D0: uGUIStartMenu::isItemAvailable
     0x1F59E30U, // fn 0x1F59670: net sync
     0x1F5A84FU, // fn 0x1F5A7C0: status 1/3 shuffle bag (+0xAB10) -> use direct local re-roll (0x141F74210)
-    0x1F61F23U, // fn 0x1F61E90: hub 0x11947a0
     0x1FB1CA0U, // fn 0x1FB12D0: cam +0x32d8 0x11947a0
     0x2034DF2U, // fn 0x2034C40: skips 0x1411938D0 -> mpCamera null write + sMhCamera + sPlayer+0xB005
     0x2035616U, // fn 0x2035020: uPlayer light 0x11a0dd0
@@ -148,39 +141,36 @@ constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x2127FACU, // fn 0x2127D50: HH bubble net packet 0x11a01d0
     0x21283D9U, // fn 0x21280C0: HH song net packet 0x11a0350
     0x212E4B6U, // fn 0x212DED0: GL WSB net packet 0x11a03f0
-    0x2148336U, // fn 0x2147FE0: Bowgun sight recoil
-    0x214CFD6U, // fn 0x214BC20: Bowgun fire cam recoil
-    0x214D2A1U, // fn 0x214D270: Bowgun sight recoil 2
+    0x214D2A1U, // fn 0x214D270: uWpGun::init
 };
 static_assert(IsStrictlySortedU32(kAllyNullHmCtrlRetRvas, std::size(kAllyNullHmCtrlRetRvas)),
               "kAllyNullHmCtrlRetRvas must be strictly sorted");
 
-// 17 exact return-address RVAs (`call 0x141B42DA0 + 5`) where `sPlayer::isMainPlayer(sPl, ally)`
+// 19 exact return-address RVAs (`call 0x141B42DA0 + 5`) where `sPlayer::isMainPlayer(sPl, ally)`
 // MUST return 1 even OUTSIDE AllyExecContext (e.g., monster/cloud/shell collision hits triggered
-// from non-ally unit ticks).
+// from non-ally unit ticks, and uWp12::move's scope update).
 constexpr std::uint32_t kAllyExternalAllowIsMainRetRvas[] = {
     0x04C6086U, 0x04D3413U, 0x1C38EE6U, 0x1CFC8D9U, 0x20864DBU,
     0x2097377U, 0x20976EEU, 0x20977FEU, 0x20995B5U, 0x20E5B62U,
     0x20E5C65U, 0x20EB3F9U, 0x20EFAE2U, 0x20FE521U, 0x20FE565U,
-    0x20FE664U, 0x2104121U,
+    0x20FE664U, 0x2104121U, 0x2116371U, 0x21467F6U,
 };
 static_assert(IsStrictlySortedU32(kAllyExternalAllowIsMainRetRvas, std::size(kAllyExternalAllowIsMainRetRvas)),
               "kAllyExternalAllowIsMainRetRvas must be strictly sorted");
 
-// 127 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
+// 119 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
 // even inside AllyExecContext (PlMaster::postCmd double-cmdCtrl::update guard 0x118E3C0U,
 // host camera, unguarded lights/BGM/vignette/filters, sTime/sActBtn/sScene/unguarded global writes,
-// uPlayer::init/postCreateSetup, slinger HUD 0x1322230 callers, hub/tent/NPC UI, direct host pad/save reads,
+// uPlayer::init/postCreateSetup, hub/tent/NPC UI, direct host pad/save reads,
 // Camp Wingdrake Yokuryu fade/cam/GUI/rumble, Wedge Beetle HUD, Farcaster fade/GUI, and hitstop rumble).
 constexpr std::uint32_t kAllyDenyIsMainRetRvas[] = {
     0x0EED032U, 0x0EED387U, 0x0EEF629U, 0x0EEF8A9U, 0x0EF5B59U,
     0x118E3C0U, 0x1190D42U, 0x11A6D21U, 0x11B2B6CU, 0x11B2F61U,
     0x11B301AU, 0x11B3792U, 0x12190E0U, 0x121EE51U, 0x12597CAU,
-    0x1259899U, 0x1259D94U, 0x1259F16U, 0x125A050U, 0x125A1E5U,
+    0x1259899U, 0x1259F16U, 0x125A050U, 0x125A1E5U,
     0x125A23EU, 0x125A27DU, 0x125A374U, 0x125A3B5U, 0x125A507U,
     0x125A540U, 0x125AB23U, 0x128ED91U, 0x12F8268U, 0x12FDECDU,
-    0x1322A1CU, 0x1323652U, 0x13236D6U, 0x132372CU, 0x1323C5FU,
-    0x1323D40U, 0x172C3A8U, 0x172E64AU, 0x172E716U, 0x172EDC3U,
+    0x172C3A8U, 0x172E64AU, 0x172E716U, 0x172EDC3U,
     0x173966FU, 0x173CF19U, 0x1740BD8U, 0x1742947U, 0x17429CEU,
     0x1746779U, 0x17489A8U, 0x174B390U, 0x17542DDU, 0x17543C8U,
     0x175B359U, 0x17637D9U, 0x176397CU, 0x1766257U, 0x17685E4U,
@@ -197,11 +187,18 @@ constexpr std::uint32_t kAllyDenyIsMainRetRvas[] = {
     0x2037D86U, 0x203802EU, 0x20380BEU, 0x2038151U, 0x2038287U,
     0x203878AU, 0x2039FB5U, 0x203A779U, 0x203A874U, 0x203C7A6U,
     0x204177BU, 0x20417B6U, 0x20423CCU, 0x20425C7U, 0x2042680U,
-    0x2042E2BU, 0x2045EC3U, 0x2045F2BU, 0x204700FU, 0x204D4F0U,
+    0x2042E2BU, 0x2045EC3U, 0x204700FU, 0x204D4F0U,
     0x210E923U, 0x21181C7U,
 };
 static_assert(IsStrictlySortedU32(kAllyDenyIsMainRetRvas, std::size(kAllyDenyIsMainRetRvas)),
               "kAllyDenyIsMainRetRvas must be strictly sorted");
+
+// 6 exact sPlayer::getMainPlayer returns for damage numbers and sMhRender filter queries.
+constexpr std::uint32_t kViewFocusGetMainPlayerRetRvas[] = {
+    0x02C30E2U, 0x1B19A45U, 0x1B19B55U, 0x1B19C75U, 0x1B19D22U, 0x1B19DC2U,
+};
+static_assert(IsStrictlySortedU32(kViewFocusGetMainPlayerRetRvas, std::size(kViewFocusGetMainPlayerRetRvas)),
+              "kViewFocusGetMainPlayerRetRvas must be strictly sorted");
 
 // 30 exact return-address RVAs (`call 0x141B8DBB0 + 5`) where `sUserData::getSelectedSave`
 // returns Ally's sparse shadow control-profile save page (`+0x140000`) in non-mirror custom profile mode.

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 namespace mhw_ally {
 namespace {
@@ -27,8 +28,59 @@ constexpr std::uint8_t kPrologueSMhCameraMove[19] = {
 constexpr std::uint8_t kPrologueSCameraDraw[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x41, 0x54, 0x41, 0x55
 };
+constexpr std::uint8_t kPrologueUNewDofFilterDraw[16] = {
+    0x40, 0x53, 0x57, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x80, 0xB9, 0xDD, 0x01, 0x00, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueURadialBlurFilterDraw[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x30
+};
+constexpr std::uint8_t kPrologueUDepthColorFilterDraw[18] = {
+    0x40, 0x53, 0x55, 0x57, 0x48, 0x81, 0xEC, 0x70, 0x04, 0x00, 0x00, 0x48, 0x8B, 0x9A, 0xD0, 0x01, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSCameraSetActiveCamRaw[18] = {
+    0x40, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x79, 0x30, 0x00, 0x48, 0x89, 0x5C, 0x24, 0x30, 0x48, 0x8B, 0xD9
+};
+constexpr std::uint8_t kPrologueSMhCameraBlendToCam[16] = {
+    0x48, 0x8B, 0x81, 0xB0, 0x1D, 0x00, 0x00, 0x4C, 0x8B, 0xDA, 0x4C, 0x8B, 0xD1, 0x48, 0x85, 0xC0
+};
+constexpr std::uint8_t kPrologueSMhCameraReturnToMain[17] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x81, 0xB0, 0x1D, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSMhCameraReturnToMain2[16] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0xF2
+};
+constexpr std::uint8_t kPrologueSMhCameraReturnToMainInstant[14] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0xF3, 0x0F, 0x10, 0x05, 0x92, 0xB0, 0x38, 0x01
+};
 constexpr std::uint8_t kProloguePlMasterReadPad[15] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x68, 0x18, 0x48, 0x89, 0x70, 0x20
+};
+constexpr std::uint8_t kProloguePlMasterUpdateSlingerAimFlags[14] = {
+    0x40, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x48, 0x8B, 0xF9, 0xBA, 0x83, 0x00, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSMhWwiseUpdateListener[18] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xA0, 0x48, 0x81, 0xEC, 0x60, 0x01, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueSWwiseBgmManagerMove[16] = {
+    0x40, 0x53, 0x56, 0x41, 0x55, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x8B, 0x51, 0x50, 0x4C, 0x8B, 0xE9
+};
+constexpr std::uint8_t kPrologueSWwiseSpacialDataMove[17] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x80, 0xB9, 0x79, 0x0F, 0x00, 0x00, 0x01
+};
+constexpr std::uint8_t kPrologueUGuiHudSlingerApplyMsg[20] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20
+};
+constexpr std::uint8_t kPrologueSCameraWorldToScreen[14] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x55, 0x57, 0x41, 0x56
+};
+constexpr std::uint8_t kPrologueSMhGuiShowPopIcon[16] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0xFA
+};
+constexpr std::uint8_t kPrologueSMhGuiHidePopIcon[15] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0x79, 0x30, 0x00, 0x48, 0x8B, 0xD9, 0x75, 0x09
+};
+constexpr std::uint8_t kPrologueCCamShakeMgrUpdate[17] = {
+    0x48, 0x8B, 0xC4, 0x55, 0x41, 0x56, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x48, 0x89, 0x58, 0x10
 };
 
 constexpr std::uint8_t kPrologueSPlayerTick[15] = {
@@ -136,12 +188,21 @@ constexpr std::uint8_t kPrologueUWp11Move[15] = {
 constexpr std::uint8_t kPrologueUWp11LateMove[16] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xD9
 };
+constexpr std::uint8_t kPrologueUWp12UpdateScopeZoom[16] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x8B, 0x81, 0x38, 0x28, 0x00, 0x00
+};
 constexpr std::uint8_t kPrologueUWpBowgunMove[14] = {
     0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0x6C, 0x24, 0x38, 0x48, 0x8B, 0xD9
 };
 constexpr std::uint8_t kPrologueUGimmickOnMessage[19] = {
     0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x55,
     0x48, 0x8D, 0xAC, 0x24, 0x10, 0xFF, 0xFF, 0xFF
+};
+constexpr std::uint8_t kPrologueUAnimal036UpdateAimCol[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xF9, 0x32, 0xDB
+};
+constexpr std::uint8_t kPrologueUAnimal036OnMessage[16] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x02, 0x48, 0x8B, 0xD9
 };
 constexpr std::uint8_t kPrologueUGm000OnMessage[16] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x02, 0x48, 0x8B, 0xD9
@@ -336,6 +397,9 @@ constexpr std::uint8_t kPrologueCCamShakeMgrStop[14] = {
 constexpr std::uint8_t kProloguePlCamCtrlSub99B50[17] = {
     0x4C, 0x8B, 0xDC, 0x55, 0x41, 0x56, 0x49, 0x8D, 0x6B, 0xB8, 0x48, 0x81, 0xEC, 0x38, 0x01, 0x00, 0x00
 };
+constexpr std::uint8_t kProloguePlCamCtrlMove[16] = {
+    0x4C, 0x8B, 0xDC, 0x55, 0x56, 0x49, 0x8D, 0x6B, 0xB8, 0x48, 0x81, 0xEC, 0x38, 0x01, 0x00, 0x00
+};
 constexpr std::uint8_t kProloguePlCamCtrlUpdateAutoTarget[18] = {
     0x40, 0x55, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0xE8, 0xFE, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0x18, 0x02, 0x00, 0x00
 };
@@ -350,6 +414,9 @@ constexpr std::uint8_t kPrologueSMhCamClearAllShakes[15] = {
 };
 constexpr std::uint8_t kPrologueSMhCamAddShake[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueCpObjCollGetCollNode[19] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0xC2, 0x48, 0x8D, 0x1C, 0xC1, 0x48, 0x8B, 0x8B, 0xD0, 0x00, 0x00, 0x00
 };
 constexpr std::uint8_t kPrologueUMhCameraMove[15] = {
     0x40, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x8B, 0x81, 0xB0, 0x17, 0x00, 0x00
@@ -441,8 +508,11 @@ InlineHook g_hk_get_pouch_count_inner;
 InlineHook g_hk_modify_item_pouch;
 InlineHook g_hk_uwp11_move;
 InlineHook g_hk_uwp11_late_move;
+InlineHook g_hk_uwp12_update_scope_zoom;
 InlineHook g_hk_uwp_bowgun_move;
 InlineHook g_hk_ugimmick_on_message;
+InlineHook g_hk_uanimal036_update_aim_col;
+InlineHook g_hk_uanimal036_on_message;
 InlineHook g_hk_ugm000_on_message;
 InlineHook g_hk_uenemy_on_message;
 InlineHook g_hk_uem_detach_parts_on_message;
@@ -504,12 +574,14 @@ InlineHook g_hk_act_gesture_on_eval;
 InlineHook g_hk_act_pose_on_eval;
 InlineHook g_hk_ccamshakemgr_stop;
 InlineHook g_hk_plcamctrl_sub99b50;
+InlineHook g_hk_plcamctrl_move;
 InlineHook g_hk_plcamctrl_update_auto_target;
 InlineHook g_hk_plcamctrl_read_mouse_delta;
 InlineHook g_hk_plcamctrl_update_render_dof;
 InlineHook g_hk_smhcam_clear_all_shakes;
 InlineHook g_hk_smhcam_add_shake;
 InlineHook g_hk_umhcamera_move;
+InlineHook g_hk_cpobjcoll_get_coll_node;
 InlineHook g_hk_smhpad_get_stick_mag;
 InlineHook g_hk_smhpad_get_stick_x;
 InlineHook g_hk_smhpad_get_stick_y;
@@ -553,8 +625,11 @@ FnGetPouchCountInner_t    g_orig_get_pouch_count_inner       = nullptr;
 FnModifyItemPouch_t       g_orig_modify_item_pouch           = nullptr;
 FnVoidPtr_t               g_orig_uwp11_move                  = nullptr;
 FnVoidPtr_t               g_orig_uwp11_late_move             = nullptr;
+FnVoidPtr_t               g_orig_uwp12_update_scope_zoom     = nullptr;
 FnVoidPtr_t               g_orig_uwp_bowgun_move             = nullptr;
 FnUnitOnMessage_t         g_orig_ugimmick_on_message         = nullptr;
+FnVoidPtr_t               g_orig_uanimal036_update_aim_col   = nullptr;
+FnUnitOnMessage_t         g_orig_uanimal036_on_message       = nullptr;
 FnUnitOnMessage_t         g_orig_ugm000_on_message           = nullptr;
 FnUnitOnMessage_t         g_orig_uenemy_on_message           = nullptr;
 FnUnitOnMessage_t         g_orig_uem_detach_parts_on_message = nullptr;
@@ -588,6 +663,21 @@ InlineHook g_hk_smhcamera_move;
 FnVoidPtr_t g_orig_smhcamera_move = nullptr;
 InlineHook g_hk_scamera_draw;
 FnSCameraDraw_t g_orig_scamera_draw = nullptr;
+InlineHook g_hk_unew_dof_filter_draw;
+FnUnitDraw_t g_orig_unew_dof_filter_draw = nullptr;
+InlineHook g_hk_uradial_blur_filter_draw;
+FnUnitDraw_t g_orig_uradial_blur_filter_draw = nullptr;
+InlineHook g_hk_udepth_color_filter_draw;
+FnUnitDraw_t g_orig_udepth_color_filter_draw = nullptr;
+InlineHook g_hk_scamera_set_active_cam_raw;
+FnSCameraSetActiveCamRaw_t g_orig_scamera_set_active_cam_raw = nullptr;
+InlineHook g_hk_smhcamera_blend_to_cam;
+FnSMhCameraBlendToCam_t g_orig_smhcamera_blend_to_cam = nullptr;
+InlineHook g_hk_smhcamera_return_to_main;
+FnSMhCameraReturnToMain_t g_orig_smhcamera_return_to_main = nullptr;
+InlineHook g_hk_smhcamera_return_to_main_2;
+FnSMhCameraReturnToMain_t g_orig_smhcamera_return_to_main_2 = nullptr;
+InlineHook g_hk_smhcamera_return_to_main_instant;
 InlineHook g_hk_umhgui_move;
 FnVoidPtr_t g_orig_umhgui_move = nullptr;
 InlineHook g_hk_umhgui_move_after;
@@ -596,9 +686,26 @@ InlineHook g_hk_smhgui_process_radial_item;
 FnVoidPtr_t g_orig_smhgui_process_radial_item = nullptr;
 InlineHook g_hk_smhgui_update_item_bar;
 FnVoidPtr_t g_orig_smhgui_update_item_bar = nullptr;
+InlineHook g_hk_smhwwise_update_listener;
+FnVoidPtr_t g_orig_smhwwise_update_listener = nullptr;
+InlineHook g_hk_swwise_bgm_move;
+FnVoidPtr_t g_orig_swwise_bgm_move = nullptr;
+InlineHook g_hk_swwise_spacial_move;
+FnVoidPtr_t g_orig_swwise_spacial_move = nullptr;
+InlineHook g_hk_ugui_hud_slinger_apply_msg;
+FnUGuiHudSlingerApplyMsg_t g_orig_ugui_hud_slinger_apply_msg = nullptr;
+InlineHook g_hk_scamera_world_to_screen;
+FnSCameraWorldToScreen_t g_orig_scamera_world_to_screen = nullptr;
+InlineHook g_hk_smhgui_show_pop_icon;
+FnSMhGuiShowPopIcon_t g_orig_smhgui_show_pop_icon = nullptr;
+InlineHook g_hk_smhgui_hide_pop_icon;
+InlineHook g_hk_ccamshakemgr_update;
+FnVoidPtr_t g_orig_ccamshakemgr_update = nullptr;
 
 InlineHook g_hk_plmaster_read_pad;
 FnVoidPtr_t g_orig_plmaster_read_pad = nullptr;
+InlineHook g_hk_plmaster_update_slinger_aim_flags;
+FnVoidPtr_t g_orig_plmaster_update_slinger_aim_flags = nullptr;
 
 FnSMhPadRumbleA_t         g_orig_smhpad_rumble_a             = nullptr;
 FnSMhPadRumbleB_t         g_orig_smhpad_rumble_b             = nullptr;
@@ -625,12 +732,14 @@ FnActGestureEval_t            g_orig_act_gesture_on_eval           = nullptr;
 FnActGestureEval_t            g_orig_act_pose_on_eval              = nullptr;
 FnCCamShakeMgrStop_t          g_orig_ccamshakemgr_stop             = nullptr;
 FnVoidPtr_t                   g_orig_plcamctrl_sub99b50            = nullptr;
+FnVoidPtr_t                   g_orig_plcamctrl_move                = nullptr;
 FnVoidPtr_t                   g_orig_plcamctrl_update_auto_target  = nullptr;
 FnPlCamCtrlReadMouseDelta_t   g_orig_plcamctrl_read_mouse_delta    = nullptr;
 FnVoidPtr_t                   g_orig_plcamctrl_update_render_dof   = nullptr;
 FnVoidPtr_t                   g_orig_smhcam_clear_all_shakes       = nullptr;
 FnSMhCamAddShake_t            g_orig_smhcam_add_shake              = nullptr;
 FnVoidPtr_t                   g_orig_umhcamera_move                = nullptr;
+FnCpObjCollGetCollNode_t      g_orig_cpobjcoll_get_coll_node       = nullptr;
 FnSMhPadGetStick_t             g_orig_smhpad_get_stick_mag         = nullptr;
 FnSMhPadGetStick_t             g_orig_smhpad_get_stick_x           = nullptr;
 FnSMhPadGetStick_t             g_orig_smhpad_get_stick_y           = nullptr;
@@ -641,6 +750,8 @@ FnSPlayerNotifyHitA_t           g_orig_splayer_notify_hit_a        = nullptr;
 FnSPlayerNotifyHitB_t           g_orig_splayer_notify_hit_b        = nullptr;
 FnSQuestAddMonsterDamage_t      g_orig_squest_add_monster_damage   = nullptr;
 FnSMhMouseIsActionHeldThresh_t  g_orig_smhmouse_is_action_held_thresh = nullptr;
+
+void* g_active_filter_ctrl = nullptr;
 
 constexpr std::size_t kMaxTracedRvas = 256U;
 SRWLOCK       g_trace_lock = SRWLOCK_INIT;
@@ -731,6 +842,9 @@ void __fastcall Detour_UPlayerMove(void* pl) {
     auto* ctx = g_players.FindActiveAllyByPlayer(pl);
     const auto flags = ctx ? kSimFlagNone : HostInputFlags();
     SimContextScope execScope(flags ? &g_players.Host() : ctx, flags);
+    if (ctx && !ctx->cam_col.obj_coll.load(std::memory_order_acquire) && HasLiveAllyCamera(*ctx)) {
+        EnsureAllyCameraColIsolated(*ctx, CRefAt<void*>(pl, kOffUPlayerCamera));
+    }
     g_orig_uplayer_move(pl);
     if (!ctx && !g_shutting_down.load(std::memory_order_acquire) &&
         IsInputRecordingActive() && pl && IsUnitLive(pl)) {
@@ -810,16 +924,22 @@ void __fastcall Detour_UPlayerOnMessage(void* pl, void* msg) {
         return;
     }
 
+    std::uint32_t msgId = 0U;
+    if (pl && msg && !g_shutting_down.load(std::memory_order_acquire) &&
+        IsHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer), pl)) {
+        void** msgVft = CRefAt<void**>(msg, 0U);
+        if (msgVft && msgVft[1]) {
+            using FnGetMsgId_t = std::uint32_t(__fastcall*)(const void*);
+            msgId = reinterpret_cast<FnGetMsgId_t>(msgVft[1])(msg);
+        }
+    }
+    if (msgId == 0x47U && (g_players.AnyNonIdleAlly() || !g_focus.GetViewFocusContext()->IsHost() ||
+                           !g_focus.GetControlFocusContext()->IsHost())) {
+        DespawnAllAlliesMainThread("quest_exit");
+    }
+
     g_orig_uplayer_on_message(pl, msg);
-
-    if (!pl || !msg || g_shutting_down.load(std::memory_order_acquire)) {
-        return;
-    }
-
-    void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
-    if (!IsHostMainPlayer(sPl, pl)) {
-        return;
-    }
+    if ((msgId != 0x16U && msgId != 0x48U) || g_shutting_down.load(std::memory_order_acquire)) return;
 
     const std::uintptr_t callerRva = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - g_base;
     g_players.ForEachActiveAlly([&](LocalPlayerContext& ctx) {
@@ -828,13 +948,6 @@ void __fastcall Detour_UPlayerOnMessage(void* pl, void* msg) {
             EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U) {
             return;
         }
-
-        void** msgVft = CRefAt<void**>(msg, 0U);
-        if (!msgVft || !msgVft[1]) {
-            return;
-        }
-        using FnGetMsgId_t = std::uint32_t(__fastcall*)(const void*);
-        const std::uint32_t msgId = reinterpret_cast<FnGetMsgId_t>(msgVft[1])(msg);
 
         if (msgId == 0x16U) {
             // Mirror Host combat aggro ONLY in Mirror mode; non-mirror/AI/Replay uses P0.4 independent aggro.
@@ -1000,6 +1113,8 @@ void* __fastcall Detour_GetHmControllerIfMainPlayer(void* pl) {
     return nullptr;
 }
 
+void* ResolveViewFocusPlayer(void* excludingPl = nullptr);
+
 void* __fastcall Detour_SPlayerGetMainPlayer(void* sPl) {
     DetourActiveGuard guard;
     if (auto* slot = CurrentAllyContext(); sPl && slot && slot->IsActive()) {
@@ -1008,6 +1123,10 @@ void* __fastcall Detour_SPlayerGetMainPlayer(void* sPl) {
         if (ally && IsUnitLive(ally)) {
             return ally;
         }
+    }
+    const auto callerRva = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - g_base;
+    if (ContainsSortedRetRva(kViewFocusGetMainPlayerRetRvas, callerRva)) {
+        if (void* viewed = ResolveViewFocusPlayer()) return viewed;
     }
     return g_orig_splayer_get_main_player(sPl);
 }
@@ -1232,6 +1351,85 @@ void __fastcall Detour_UMhGuiMoveAfter(void* gui) {
     g_orig_umhgui_move_after(gui);
 }
 
+void* ResolveViewFocusPlayer(void* excludingPl) {
+    void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
+    if (!g_shutting_down.load(std::memory_order_acquire)) {
+        const auto* focus = g_focus.GetViewFocusContext();
+        if (focus && !focus->IsHost() && focus->IsActive()) {
+            void* ally = focus->identity.player.load(std::memory_order_acquire);
+            if (ally && ally != excludingPl && IsUnitLive(ally)) return ally;
+        }
+    }
+    void* host = sPl ? GetHostMainPlayer(sPl) : nullptr;
+    return (host && host != excludingPl && IsUnitLive(host)) ? host : nullptr;
+}
+
+void __fastcall Detour_UGuiHudSlingerApplyMsg(void* gui, void* slingerHolder, std::int32_t mode) {
+    DetourActiveGuard guard;
+    void* ownerPl = slingerHolder ? CRefAt<void*>(slingerHolder, kOffSlingerHolderOwner) : nullptr;
+    void* viewedPl = ResolveViewFocusPlayer();
+    if (ownerPl && viewedPl && ownerPl != viewedPl) return;
+    g_orig_ugui_hud_slinger_apply_msg(gui, slingerHolder, mode);
+}
+
+void __fastcall Detour_SMhWwiseUpdateListener(void* mgr) {
+    DetourActiveGuard guard;
+    SyncAudioFocusPlayer();
+    g_orig_smhwwise_update_listener(mgr);
+}
+
+void __fastcall Detour_SWwiseBgmManagerMove(void* mgr) {
+    DetourActiveGuard guard;
+    SyncAudioFocusPlayer();
+    g_orig_swwise_bgm_move(mgr);
+}
+
+void __fastcall Detour_SWwiseSpacialDataMove(void* spacial) {
+    DetourActiveGuard guard;
+    SyncAudioFocusPlayer();
+    g_orig_swwise_spacial_move(spacial);
+}
+
+void* __fastcall Detour_SCameraWorldToScreen(void* outXY, const float* worldPos, std::int32_t viewportIdx) {
+    DetourActiveGuard guard;
+    return g_orig_scamera_world_to_screen(outXY, worldPos, viewportIdx);
+}
+
+void __fastcall Detour_SMhGuiShowPopIcon(void* sGui, void* popParam) {
+    DetourActiveGuard guard;
+    if (!IsCurrentContextViewFocus()) return;
+    g_orig_smhgui_show_pop_icon(sGui, popParam);
+}
+
+void __fastcall Detour_SMhGuiHidePopIcon(void* sGui) {
+    DetourActiveGuard guard;
+    const std::uintptr_t callerRva =
+        reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - g_base;
+    if ((callerRva == 0x179F3AEU || callerRva == 0x179F41EU ||
+         callerRva == 0x179F48EU || callerRva == 0x1CECC35U) &&
+        !IsCurrentContextViewFocus()) {
+        return;
+    }
+    if (!sGui) return;
+    const bool lockFlag = CRefAt<std::uint8_t>(sGui, 0x30U) != 0U ||
+                          CRefAt<std::uint8_t>(reinterpret_cast<const void*>(g_base), kRvaGlobalCSystemLockFlag) != 0U;
+    if (lockFlag) {
+        EnterCriticalSection(&RefAt<CRITICAL_SECTION>(sGui, 0x08U));
+    }
+    if (void* popIcon = CRefAt<void*>(sGui, kOffSMhGuiHudPopIcon); popIcon && IsUnitLive(popIcon)) {
+        RefAt<std::uint8_t>(popIcon, 0x2E69U) = 1U;
+        RefAt<std::uint8_t>(popIcon, 0x2E6BU) = 1U;
+    }
+    EngineFn<FnVoidPtr_t>(g_base, kRvaFnCSystemUnlock)(sGui);
+}
+
+void __fastcall Detour_CCamShakeMgrUpdate(void* shakeMgr) {
+    DetourActiveGuard guard;
+    auto* focus = g_focus.GetViewFocusContext();
+    SimContextScope execScope(focus && !focus->IsHost() ? focus : nullptr);
+    g_orig_ccamshakemgr_update(shakeMgr);
+}
+
 void __fastcall Detour_SMhGuiProcessRadialItem(void* sGui) {
     DetourActiveGuard guard;
     const bool focusHud = !g_shutting_down.load(std::memory_order_acquire) && g_focus.IsControllingAlly();
@@ -1390,6 +1588,15 @@ void __fastcall Detour_UWp11LateMove(void* wp) {
     g_orig_uwp11_late_move(wp);
 }
 
+void __fastcall Detour_UWp12UpdateScopeZoom(void* wp) {
+    DetourActiveGuard guard;
+    void* owner = wp ? CRefAt<void*>(wp, kOffWeaponOwnerPtr) : nullptr;
+    const auto flags = owner && owner == g_players.Host().identity.player.load(std::memory_order_acquire)
+        ? HostInputFlags() : kSimFlagNone;
+    SimContextScope execScope(flags ? &g_players.Host() : g_players.FindActiveAllyByPlayer(owner), flags);
+    g_orig_uwp12_update_scope_zoom(wp);
+}
+
 void __fastcall Detour_UWpBowgunMove(void* wp) {
     DetourActiveGuard guard;
     SimContextScope execScope(g_players.FindAllyByWeapon(wp));
@@ -1402,6 +1609,32 @@ void __fastcall Detour_UGimmickOnMessage(void* gm, void* msg) {
         return;
     }
     g_orig_ugimmick_on_message(gm, msg);
+}
+
+void __fastcall Detour_UAnimal036UpdateAimCol(void* beetle) {
+    DetourActiveGuard guard;
+    const auto isAiming = [](const void* pl) {
+        return IsUnitLive(pl) && (CRefAt<std::uint32_t>(pl, kOffUPlayerSpecialFlags1) & 8U) != 0U;
+    };
+    auto* aimCtx = &g_players.Host();
+    if (!isAiming(GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer)))) {
+        for (std::uint32_t slot = kPrimaryAllySlotId; slot < kMaxLocalPlayers; ++slot) {
+            auto& ctx = g_players.Slot(slot);
+            if (ctx.IsActive() && isAiming(ctx.identity.player.load(std::memory_order_acquire))) {
+                aimCtx = &ctx;
+                break;
+            }
+        }
+    }
+    SimContextScope execScope(aimCtx);
+    g_orig_uanimal036_update_aim_col(beetle);
+}
+
+void __fastcall Detour_UAnimal036OnMessage(void* beetle, void* msg) {
+    DetourActiveGuard guard;
+    if (!HandleAllyWedgeBeetleOnMessage(beetle, msg, g_orig_uanimal036_on_message)) {
+        g_orig_uanimal036_on_message(beetle, msg);
+    }
 }
 
 void __fastcall Detour_UGm000OnMessage(void* gm, void* msg) {
@@ -1589,8 +1822,7 @@ void __fastcall Detour_SPlayerEndStickShell(void* sPl, void* shell, std::uint8_t
 
 void __fastcall Detour_SMhPadRumbleA(void* sPad, std::uint32_t p2, std::uint32_t p3) {
     DetourActiveGuard guard;
-    const auto* focus = g_focus.GetControlFocusContext();
-    if (CurrentAllyContext() != (focus->IsHost() ? nullptr : focus)) return;
+    if (IsInAllyExecContext()) return;
     g_orig_smhpad_rumble_a(sPad, p2, p3);
 }
 
@@ -1640,20 +1872,20 @@ void __fastcall Detour_SMhGuiDisplayPopup(void* sGui, const char* msg, float p3,
 
 void __fastcall Detour_SScreenBlurSetA(void* blur, float p2, std::uint32_t p3) {
     DetourActiveGuard guard;
-    if (!IsCurrentContextViewFocus()) return;
+    if (IsInAllyExecContext()) return;
     g_orig_sscreenblur_set_a(blur, p2, p3);
 }
 
 void __fastcall Detour_SScreenBlurSetB(void* blur, float p2, std::uint32_t p3) {
     DetourActiveGuard guard;
-    if (!IsCurrentContextViewFocus()) return;
+    if (IsInAllyExecContext()) return;
     g_orig_sscreenblur_set_b(blur, p2, p3);
 }
 
 void __fastcall Detour_SScreenBlurSetC(void* blur, float p2, float p3, float p4,
                                        std::uint32_t p5, std::uint32_t p6) {
     DetourActiveGuard guard;
-    if (!IsCurrentContextViewFocus()) return;
+    if (IsInAllyExecContext()) return;
     g_orig_sscreenblur_set_c(blur, p2, p3, p4, p5, p6);
 }
 
@@ -1880,7 +2112,7 @@ std::int32_t __fastcall Detour_ActPoseOnEval(void* transObj) {
 
 void __fastcall Detour_CCamShakeMgrStop(void* shakeMgr, std::int32_t idx) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) {
+    if (!IsCurrentContextViewFocus()) {
         return;
     }
     g_orig_ccamshakemgr_stop(shakeMgr, idx);
@@ -1892,6 +2124,43 @@ void __fastcall Detour_PlCamCtrlSub99B50(void* camCtrl) {
         return;
     }
     g_orig_plcamctrl_sub99b50(camCtrl);
+}
+
+class ScopedBackgroundCameraSlot {
+public:
+    explicit ScopedBackgroundCameraSlot(void* camCtrl) noexcept
+        : sCam_(ReadGlobalPtr(g_base, kRvaGlobalSMhCamera)) {
+        if (!sCam_) return;
+        auto& active = RefAt<void*>(sCam_, kOffSMhCameraActive);
+        savedActive_ = active;
+        savedFlag_ = CRefAt<std::uint8_t>(sCam_, kOffSMhCameraVp0ActiveFlag);
+        void* ownerCam = CRefAt<void*>(camCtrl, kOffPlCamCtrlCamera);
+        if (IsUnitLive(ownerCam)) active = ownerCam;
+    }
+
+    ~ScopedBackgroundCameraSlot() {
+        if (!sCam_) return;
+        RefAt<void*>(sCam_, kOffSMhCameraActive) = savedActive_;
+        RefAt<std::uint8_t>(sCam_, kOffSMhCameraVp0ActiveFlag) = savedFlag_;
+    }
+
+    ScopedBackgroundCameraSlot(const ScopedBackgroundCameraSlot&) = delete;
+    ScopedBackgroundCameraSlot& operator=(const ScopedBackgroundCameraSlot&) = delete;
+
+private:
+    void* sCam_;
+    void* savedActive_ = nullptr;
+    std::uint8_t savedFlag_ = 0U;
+};
+
+void __fastcall Detour_PlCamCtrlMove(void* camCtrl) {
+    DetourActiveGuard guard;
+    if (IsCurrentContextViewFocus() && GetEventDemoState(g_base) < 2U) {
+        g_orig_plcamctrl_move(camCtrl);
+        return;
+    }
+    ScopedBackgroundCameraSlot cameraSlot(camCtrl);
+    g_orig_plcamctrl_move(camCtrl);
 }
 
 void __fastcall Detour_PlCamCtrlUpdateAutoTarget(void* camCtrl) {
@@ -1919,15 +2188,31 @@ float* __fastcall Detour_PlCamCtrlReadMouseDelta(void* camCtrl, float* outVec2) 
 
 void __fastcall Detour_PlCamCtrlUpdateRenderDof(void* camCtrl) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) {
+    if (IsCurrentContextViewFocus()) {
+        g_orig_plcamctrl_update_render_dof(camCtrl);
         return;
     }
+
+    auto* render = static_cast<std::uint8_t*>(ReadGlobalPtr(g_base, kRvaGlobalSMhRender));
+    float passThrough[4];
+    if (render) std::memcpy(passThrough, render + kOffSMhRenderPassThroughNear, sizeof(passThrough));
     g_orig_plcamctrl_update_render_dof(camCtrl);
+    if (render) std::memcpy(render + kOffSMhRenderPassThroughNear, passThrough, sizeof(passThrough));
 }
 
 void __fastcall Detour_SMhCamClearAllShakes(void* sMhCam) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext() || IsSuppressingSTimeKill()) {
+    if (IsSuppressingSTimeKill()) {
+        return;
+    }
+    const std::uintptr_t callerRva =
+        reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - g_base;
+    if (callerRva == 0x12711D9U || callerRva == 0x129358EU ||
+        callerRva == 0x12A4D89U || callerRva == 0x12A907AU) {
+        if (!IsCurrentContextViewFocus()) {
+            return;
+        }
+    } else if (IsInAllyExecContext()) {
         return;
     }
     g_orig_smhcam_clear_all_shakes(sMhCam);
@@ -1940,47 +2225,200 @@ std::uint32_t __fastcall Detour_SMhCamAddShake(void* sMhCam, const void* param, 
     return g_orig_smhcam_add_shake(sMhCam, param, pos);
 }
 
-class ScopedViewportCameraSwap {
-public:
-    explicit ScopedViewportCameraSwap(void* sCam) {
-        if (g_shutting_down.load(std::memory_order_acquire) || GetEventDemoState(g_base) >= 2U) return;
-        const auto* focus = g_focus.GetViewFocusContext();
-        if (focus->IsHost() || !focus->IsActive()) return;
+void* GetLiveHostCamera() {
+    const void* host = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
+    void* cam = IsUnitLive(host) ? CRefAt<void*>(host, kOffUPlayerCamera) : nullptr;
+    return IsUnitLive(cam) ? cam : nullptr;
+}
 
-        void* sPl = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
-        void* host = sPl ? GetHostMainPlayer(sPl) : nullptr;
-        if (!host) return;
-        auto& active = RefAt<void*>(sCam, kOffSMhCameraActive);
-        void* hostCam = CRefAt<void*>(host, kOffUPlayerCamera);
-        void* allyCam = focus->identity.cam.load(std::memory_order_acquire);
-        if (!hostCam || active != hostCam || allyCam == active || !IsUnitLive(allyCam) || !IsUMhCameraDti(allyCam)) return;
-        active_ = &active;
-        original_ = active;
-        active = allyCam;
+void StopCameraInterpolation(std::uint8_t* interp, bool clearFrom, bool clearTo) {
+    RefAt<std::uint8_t>(interp, kOffInterpCamActive) = 0U;
+    if (!clearFrom && !clearTo) return;
+    void* mgr = EngineFn<FnCUnitRefGetMgr_t>(g_base, kRvaFnCUnitRefGetMgr)();
+    const auto assign = EngineFn<FnCUnitRefAssign_t>(g_base, kRvaFnCUnitRefAssign);
+    if (clearFrom) assign(mgr, nullptr, interp + kOffInterpCamFromRef);
+    if (clearTo) assign(mgr, nullptr, interp + kOffInterpCamToRef);
+}
+
+bool IsNonDesiredLocalPlayerCam(const void* cam, const LocalPlayerContext* desired) {
+    if (!cam) return false;
+    if (!desired->IsHost() && cam == GetLiveHostCamera()) return true;
+    const auto* owner = g_players.FindAllyByCam(cam);
+    return owner && owner != desired;
+}
+
+bool ShouldForceHostFocus() {
+    return g_shutting_down.load(std::memory_order_acquire) ||
+           GetEventDemoState(g_base) >= 2U || IsQuestExiting(g_base);
+}
+
+void ReconcileViewportCamera(void* sMhCam) {
+    SyncViewFocusFilterUnits();
+    const auto* desired = ShouldForceHostFocus() ? &g_players.Host() : g_focus.GetViewFocusContext();
+    auto& active = RefAt<void*>(sMhCam, kOffSMhCameraActive);
+    auto* interp = CRefAt<std::uint8_t*>(sMhCam, kOffSMhCameraInterpCam);
+    const bool wrongActive = IsNonDesiredLocalPlayerCam(active, desired);
+    const bool liveInterp = IsUnitLive(interp);
+    const bool blending = active == interp && liveInterp && CRefAt<std::uint8_t>(interp, kOffInterpCamActive) != 0U;
+    if (!wrongActive && !blending) return;
+
+    const bool wrongFrom = liveInterp && IsNonDesiredLocalPlayerCam(CRefAt<void*>(interp, kOffInterpCamFromRef), desired);
+    const bool wrongTo = liveInterp && IsNonDesiredLocalPlayerCam(CRefAt<void*>(interp, kOffInterpCamToRef), desired);
+    if (!wrongActive && !wrongFrom && !wrongTo) return;
+
+    void* desiredCam = nullptr;
+    if (!desired->IsHost()) {
+        void* allyCam = desired->identity.cam.load(std::memory_order_acquire);
+        if (IsUnitLive(allyCam) && IsUMhCameraDti(allyCam)) desiredCam = allyCam;
     }
-
-    ~ScopedViewportCameraSwap() {
-        if (active_) *active_ = original_;
-    }
-
-    ScopedViewportCameraSwap(const ScopedViewportCameraSwap&) = delete;
-    ScopedViewportCameraSwap& operator=(const ScopedViewportCameraSwap&) = delete;
-
-private:
-    void** active_ = nullptr;
-    void* original_ = nullptr;
-};
+    if (!desiredCam) desiredCam = GetLiveHostCamera();
+    if (!desiredCam) return;
+    if (liveInterp) StopCameraInterpolation(interp, wrongFrom, wrongTo);
+    active = desiredCam;
+    RefAt<std::uint8_t>(sMhCam, kOffSMhCameraVp0ActiveFlag) = 1U;
+}
 
 void __fastcall Detour_SMhCameraMove(void* sMhCam) {
     DetourActiveGuard guard;
-    ScopedViewportCameraSwap swap(sMhCam);
+    ReconcileViewportCamera(sMhCam);
     g_orig_smhcamera_move(sMhCam);
 }
 
 void __fastcall Detour_SCameraDraw(void* sCam, void* drawCtx, void* viewCtx, std::uint32_t passIdx) {
     DetourActiveGuard guard;
-    ScopedViewportCameraSwap swap(sCam);
     g_orig_scamera_draw(sCam, drawCtx, viewCtx, passIdx);
+}
+
+bool ShouldSkipLocalPlayerFilterDraw(const void* fUnit) {
+    if (!fUnit) return false;
+    const void* host = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
+    const void* desiredPl = ShouldForceHostFocus() ? host : ResolveViewFocusPlayer(nullptr);
+    const void* desiredCtrl = nullptr;
+    const void* ownerCtrl = nullptr;
+    const auto checkPlayerFilters = [&](const void* pl, const void* ctrl) {
+        if (!ctrl) return;
+        if (pl == desiredPl) {
+            desiredCtrl = ctrl;
+        } else if (ownerCtrl) {
+            return;
+        }
+        for (std::size_t off : kPlFilterUnitOffsets) {
+            if (CRefAt<void*>(ctrl, kOffPlMasterFilterCtrl + off) == fUnit) {
+                ownerCtrl = ctrl;
+                break;
+            }
+        }
+    };
+
+    if (IsUnitLive(host)) checkPlayerFilters(host, CRefAt<void*>(host, kOffUPlayerHmCtrl));
+    g_players.ForEachAlly([&](const LocalPlayerContext& ctx) {
+        if (!ctx.IsNonIdle()) return;
+        const void* pl = ctx.identity.player.load(std::memory_order_acquire);
+        if (IsUnitLive(pl)) checkPlayerFilters(pl, ctx.identity.ctrl.load(std::memory_order_acquire));
+    });
+    return ownerCtrl && ownerCtrl != desiredCtrl;
+}
+
+void __fastcall Detour_UNewDofFilterDraw(void* fUnit, void* drawCtx) {
+    DetourActiveGuard guard;
+    if (ShouldSkipLocalPlayerFilterDraw(fUnit)) return;
+    g_orig_unew_dof_filter_draw(fUnit, drawCtx);
+}
+
+void __fastcall Detour_URadialBlurFilterDraw(void* fUnit, void* drawCtx) {
+    DetourActiveGuard guard;
+    if (ShouldSkipLocalPlayerFilterDraw(fUnit)) return;
+    g_orig_uradial_blur_filter_draw(fUnit, drawCtx);
+}
+
+void __fastcall Detour_UDepthColorFilterDraw(void* fUnit, void* drawCtx) {
+    DetourActiveGuard guard;
+    if (ShouldSkipLocalPlayerFilterDraw(fUnit)) return;
+    g_orig_udepth_color_filter_draw(fUnit, drawCtx);
+}
+
+void KillPlayerSubCam(const LocalPlayerContext* ctx, std::uint32_t param) {
+    void* ctrl;
+    if (ctx->IsHost()) {
+        const void* host = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
+        if (!IsUnitLive(host)) return;
+        ctrl = CRefAt<void*>(host, kOffUPlayerHmCtrl);
+    } else {
+        ctrl = ctx->identity.ctrl.load(std::memory_order_acquire);
+    }
+    if (ctrl) EngineFn<FnVoidPtrU32_t>(g_base, kRvaFnPlMasterKillSubCam)(ctrl, param);
+}
+
+bool ShouldBlockCameraTarget(const void* cam) {
+    if (ShouldForceHostFocus()) return IsInAllyExecContext() || g_players.FindAllyByCam(cam);
+    return !IsCurrentContextViewFocus() || IsNonDesiredLocalPlayerCam(cam, g_focus.GetViewFocusContext());
+}
+
+void __fastcall Detour_SCameraSetActiveCamRaw(void* sCam, std::int32_t vpIdx, void* cam) {
+    DetourActiveGuard guard;
+    if (ShouldBlockCameraTarget(cam)) return;
+    g_orig_scamera_set_active_cam_raw(sCam, vpIdx, cam);
+}
+
+void __fastcall Detour_SMhCameraBlendToCam(void* sMhCam, void* targetCam, const void* blendParam) {
+    DetourActiveGuard guard;
+    if (ShouldBlockCameraTarget(targetCam)) return;
+    g_orig_smhcamera_blend_to_cam(sMhCam, targetCam, blendParam);
+}
+
+void ReturnToMainForFocus(FnSMhCameraReturnToMain_t original, void* sMhCam, const void* blendParam,
+                          std::optional<std::uint32_t> subCamParam = std::nullopt) {
+    const bool forceHost = ShouldForceHostFocus();
+    auto* focus = forceHost ? &g_players.Host() : g_focus.GetViewFocusContext();
+    auto* caller = CurrentAllyContext();
+    if (!caller) caller = &g_players.Host();
+    if (caller != focus) {
+        if (subCamParam) KillPlayerSubCam(caller, *subCamParam);
+        return;
+    }
+    SimContextScope scope(forceHost ? nullptr : focus);
+    original(sMhCam, blendParam);
+}
+
+void __fastcall Detour_SMhCameraReturnToMain(void* sMhCam, const void* blendParam) {
+    DetourActiveGuard guard;
+    ReturnToMainForFocus(g_orig_smhcamera_return_to_main, sMhCam, blendParam);
+}
+
+void __fastcall Detour_SMhCameraReturnToMain2(void* sMhCam, const void* blendParam) {
+    DetourActiveGuard guard;
+    ReturnToMainForFocus(g_orig_smhcamera_return_to_main_2, sMhCam, blendParam,
+                         blendParam ? CRefAt<std::uint32_t>(blendParam, 4U) : 0U);
+}
+
+void __fastcall Detour_SMhCameraReturnToMainInstant(void* sMhCam) {
+    DetourActiveGuard guard;
+
+    constexpr std::uintptr_t kInstantCamEaseRva = 0x21748C0U;
+    struct InstantCamBlendParam {
+        std::int32_t vp;
+        float dur;
+        float rotDur;
+        std::uint32_t pad;
+        std::uintptr_t ease;
+        std::uint32_t flags;
+    };
+    static_assert(offsetof(InstantCamBlendParam, ease) == 0x10U && offsetof(InstantCamBlendParam, flags) == 0x18U);
+    const InstantCamBlendParam param{0, 0.0f, 1.0f, 0U, g_base + kInstantCamEaseRva, 0U};
+    ReturnToMainForFocus(g_orig_smhcamera_return_to_main_2, sMhCam, &param, 0U);
+}
+
+void __fastcall Detour_PlMasterUpdateSlingerAimFlags(void* ctrl) {
+    DetourActiveGuard guard;
+    void* gui = IsCurrentContextViewFocus() ? nullptr : ReadGlobalPtr(g_base, kRvaGlobalSMhGui);
+    if (!gui) {
+        g_orig_plmaster_update_slinger_aim_flags(ctrl);
+        return;
+    }
+    auto& reticleFlag = RefAt<std::uint8_t>(gui, kOffSMhGuiSlingerReticleFlag);
+    const auto savedFlag = reticleFlag;
+    g_orig_plmaster_update_slinger_aim_flags(ctrl);
+    reticleFlag = savedFlag;
 }
 
 void __fastcall Detour_PlMasterReadPad(void* ctrl) {
@@ -1995,6 +2433,49 @@ void __fastcall Detour_PlMasterReadPad(void* ctrl) {
         return;
     }
     InvokeOrigPlMasterReadPad(ctrl);
+}
+
+void RebindLiveCameraColGeoms(PlayerCamColClone& clone, void* objColl, bool restore) {
+    const auto liveCount = CRefAt<std::uint32_t>(objColl, kOffCpObjCollNodeCount);
+    auto nodes = CRefAt<void**>(objColl, kOffCpObjCollNodeData);
+    if (liveCount && !nodes) return;
+    for (std::uint32_t nodeIdx = 0; nodeIdx < liveCount; ++nodeIdx) {
+        void* node = nodes[nodeIdx];
+        if (!node) continue;
+        auto geoms = CRefAt<void**>(node, kOffSCollNodeGeomData);
+        const auto geomCount = CRefAt<std::uint32_t>(node, kOffSCollNodeGeomCount);
+        for (std::uint32_t geomIdx = 0; geoms && geomIdx < geomCount; ++geomIdx) {
+            void* geom = geoms[geomIdx];
+            if (!geom) continue;
+            auto& source = RefAt<void*>(geom, kOffCGeomCollGeomPtr);
+            if (!source) continue;
+            for (std::uint32_t idx = 0; idx < clone.node_count; ++idx) {
+                if (source != (restore ? clone.c_coll_geom[idx] : clone.orig_geom[idx])) continue;
+                source = restore ? clone.orig_geom[idx] : clone.c_coll_geom[idx];
+                RefAt<void*>(geom, kOffCGeomCollNodePtr) = restore ? clone.orig_node[idx] : clone.c_coll_node[idx];
+                break;
+            }
+        }
+    }
+    clone.patched_node_count = liveCount;
+}
+
+void PatchLiveCameraColGeoms(LocalPlayerContext& ctx, void* objColl) {
+    if (CRefAt<std::uint32_t>(objColl, kOffCpObjCollNodeCount) != ctx.cam_col.patched_node_count) {
+        RebindLiveCameraColGeoms(ctx.cam_col, objColl, false);
+    }
+}
+
+void* __fastcall Detour_CpObjCollGetCollNode(void* objColl, std::uint32_t slot, std::uint32_t nodeIdx) {
+    DetourActiveGuard guard;
+    if (slot == 0U && objColl) {
+        auto* ctx = g_players.FindAllyByObjColl(objColl);
+        if (ctx && nodeIdx < ctx->cam_col.node_count && ctx->cam_col.orig_geom[nodeIdx]) {
+            PatchLiveCameraColGeoms(*ctx, objColl);
+            return ctx->cam_col.c_coll_node[nodeIdx];
+        }
+    }
+    return g_orig_cpobjcoll_get_coll_node(objColl, slot, nodeIdx);
 }
 
 void __fastcall Detour_UMhCameraMove(void* cam) {
@@ -2015,7 +2496,7 @@ void __fastcall Detour_UMhCameraMove(void* cam) {
             std::memset(static_cast<std::uint8_t*>(ctrl) + kOffPlMasterCamCtrl + kOffPlCamCtrlMouseStart,
                         0, 0x28U);
         }
-        RefAt<std::uint8_t>(ally, kOffUPlayerRumbleFlag) = 1U;
+        EnsureAllyCameraColIsolated(ctx, cam);
         PrepareAllyCameraBeforeMove(ctx, ally, ctrl, cam);
         g_orig_umhcamera_move(cam);
         PostAllyCameraMove(ctx, ally, ctrl, cam);
@@ -2286,11 +2767,28 @@ void __fastcall Detour_SMhTelemetryRecord(void* mgr, std::uint32_t idx) {
 
 bool RemoveAllHooksInternal() {
     bool allRestored = true;
+    allRestored = RemoveHook(g_hk_ccamshakemgr_update) && allRestored;
+    allRestored = RemoveHook(g_hk_smhgui_hide_pop_icon) && allRestored;
+    allRestored = RemoveHook(g_hk_smhgui_show_pop_icon) && allRestored;
+    allRestored = RemoveHook(g_hk_scamera_world_to_screen) && allRestored;
+    allRestored = RemoveHook(g_hk_ugui_hud_slinger_apply_msg) && allRestored;
+    allRestored = RemoveHook(g_hk_swwise_spacial_move) && allRestored;
+    allRestored = RemoveHook(g_hk_swwise_bgm_move) && allRestored;
+    allRestored = RemoveHook(g_hk_smhwwise_update_listener) && allRestored;
     allRestored = RemoveHook(g_hk_smhgui_update_item_bar) && allRestored;
     allRestored = RemoveHook(g_hk_smhgui_process_radial_item) && allRestored;
     allRestored = RemoveHook(g_hk_umhgui_move_after) && allRestored;
     allRestored = RemoveHook(g_hk_umhgui_move) && allRestored;
+    allRestored = RemoveHook(g_hk_plmaster_update_slinger_aim_flags) && allRestored;
     allRestored = RemoveHook(g_hk_plmaster_read_pad) && allRestored;
+    allRestored = RemoveHook(g_hk_smhcamera_return_to_main_instant) && allRestored;
+    allRestored = RemoveHook(g_hk_smhcamera_return_to_main_2) && allRestored;
+    allRestored = RemoveHook(g_hk_smhcamera_return_to_main) && allRestored;
+    allRestored = RemoveHook(g_hk_smhcamera_blend_to_cam) && allRestored;
+    allRestored = RemoveHook(g_hk_scamera_set_active_cam_raw) && allRestored;
+    allRestored = RemoveHook(g_hk_udepth_color_filter_draw) && allRestored;
+    allRestored = RemoveHook(g_hk_uradial_blur_filter_draw) && allRestored;
+    allRestored = RemoveHook(g_hk_unew_dof_filter_draw) && allRestored;
     allRestored = RemoveHook(g_hk_scamera_draw) && allRestored;
     allRestored = RemoveHook(g_hk_smhcamera_move) && allRestored;
 
@@ -2312,11 +2810,13 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_smhpad_get_stick_x) && allRestored;
     allRestored = RemoveHook(g_hk_smhpad_get_stick_mag) && allRestored;
     allRestored = RemoveHook(g_hk_umhcamera_move) && allRestored;
+    allRestored = RemoveHook(g_hk_cpobjcoll_get_coll_node) && allRestored;
     allRestored = RemoveHook(g_hk_smhcam_add_shake) && allRestored;
     allRestored = RemoveHook(g_hk_smhcam_clear_all_shakes) && allRestored;
     allRestored = RemoveHook(g_hk_plcamctrl_update_render_dof) && allRestored;
     allRestored = RemoveHook(g_hk_plcamctrl_read_mouse_delta) && allRestored;
     allRestored = RemoveHook(g_hk_plcamctrl_update_auto_target) && allRestored;
+    allRestored = RemoveHook(g_hk_plcamctrl_move) && allRestored;
     allRestored = RemoveHook(g_hk_plcamctrl_sub99b50) && allRestored;
     allRestored = RemoveHook(g_hk_ccamshakemgr_stop) && allRestored;
     allRestored = RemoveHook(g_hk_act_pose_on_eval) && allRestored;
@@ -2369,8 +2869,11 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_uem_detach_parts_on_message) && allRestored;
     allRestored = RemoveHook(g_hk_uenemy_on_message) && allRestored;
     allRestored = RemoveHook(g_hk_ugm000_on_message) && allRestored;
+    allRestored = RemoveHook(g_hk_uanimal036_on_message) && allRestored;
+    allRestored = RemoveHook(g_hk_uanimal036_update_aim_col) && allRestored;
     allRestored = RemoveHook(g_hk_ugimmick_on_message) && allRestored;
     allRestored = RemoveHook(g_hk_uwp_bowgun_move) && allRestored;
+    allRestored = RemoveHook(g_hk_uwp12_update_scope_zoom) && allRestored;
     allRestored = RemoveHook(g_hk_uwp11_late_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp11_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp10_insect_move) && allRestored;
@@ -2678,6 +3181,12 @@ bool InstallAllHooks() {
         reinterpret_cast<void**>(&g_orig_uwp11_late_move));
 
     ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uwp12_update_scope_zoom, "uWp12::updateScopeZoom", g_base + kRvaHookUWp12UpdateScopeZoom,
+        kPrologueUWp12UpdateScopeZoom, sizeof(kPrologueUWp12UpdateScopeZoom),
+        reinterpret_cast<void*>(&Detour_UWp12UpdateScopeZoom),
+        reinterpret_cast<void**>(&g_orig_uwp12_update_scope_zoom));
+
+    ok = ok && InstallTrampolineHook(
         g_arena, g_hk_uwp_bowgun_move, "uWpBowgun::move", g_base + kRvaHookUWpBowgunMove,
         kPrologueUWpBowgunMove, sizeof(kPrologueUWpBowgunMove),
         reinterpret_cast<void*>(&Detour_UWpBowgunMove),
@@ -2688,6 +3197,18 @@ bool InstallAllHooks() {
         kPrologueUGimmickOnMessage, sizeof(kPrologueUGimmickOnMessage),
         reinterpret_cast<void*>(&Detour_UGimmickOnMessage),
         reinterpret_cast<void**>(&g_orig_ugimmick_on_message));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uanimal036_update_aim_col, "uAnimal036::updateAimCol", g_base + kRvaHookUAnimal036UpdateAimCol,
+        kPrologueUAnimal036UpdateAimCol, sizeof(kPrologueUAnimal036UpdateAimCol),
+        reinterpret_cast<void*>(&Detour_UAnimal036UpdateAimCol),
+        reinterpret_cast<void**>(&g_orig_uanimal036_update_aim_col));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uanimal036_on_message, "uAnimal036::onMessage", g_base + kRvaHookUAnimal036OnMessage,
+        kPrologueUAnimal036OnMessage, sizeof(kPrologueUAnimal036OnMessage),
+        reinterpret_cast<void*>(&Detour_UAnimal036OnMessage),
+        reinterpret_cast<void**>(&g_orig_uanimal036_on_message));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_ugm000_on_message, "uGm000::onMessage", g_base + kRvaHookUGm000OnMessage,
@@ -2995,6 +3516,12 @@ bool InstallAllHooks() {
         reinterpret_cast<void**>(&g_orig_plcamctrl_sub99b50));
 
     ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_plcamctrl_move, "cPlCameraController::move", g_base + kRvaHookPlCamCtrlMove,
+        kProloguePlCamCtrlMove, sizeof(kProloguePlCamCtrlMove),
+        reinterpret_cast<void*>(&Detour_PlCamCtrlMove),
+        reinterpret_cast<void**>(&g_orig_plcamctrl_move));
+
+    ok = ok && InstallTrampolineHook(
         g_arena, g_hk_plcamctrl_update_auto_target, "cPlCameraController::updateAutoTarget",
         g_base + kRvaHookPlCamCtrlUpdateAutoTarget,
         kProloguePlCamCtrlUpdateAutoTarget, sizeof(kProloguePlCamCtrlUpdateAutoTarget),
@@ -3028,6 +3555,12 @@ bool InstallAllHooks() {
         kPrologueSMhCamAddShake, sizeof(kPrologueSMhCamAddShake),
         reinterpret_cast<void*>(&Detour_SMhCamAddShake),
         reinterpret_cast<void**>(&g_orig_smhcam_add_shake));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_cpobjcoll_get_coll_node, "cpObjCollision::getCollNode", g_base + kRvaHookCpObjCollGetCollNode,
+        kPrologueCpObjCollGetCollNode, sizeof(kPrologueCpObjCollGetCollNode),
+        reinterpret_cast<void*>(&Detour_CpObjCollGetCollNode),
+        reinterpret_cast<void**>(&g_orig_cpobjcoll_get_coll_node));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_umhcamera_move, "uMhCamera::move",
@@ -3145,10 +3678,69 @@ bool InstallAllHooks() {
         reinterpret_cast<void**>(&g_orig_scamera_draw));
 
     ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_unew_dof_filter_draw, "uNewDofFilter::draw", g_base + kRvaHookUNewDofFilterDraw,
+        kPrologueUNewDofFilterDraw, sizeof(kPrologueUNewDofFilterDraw),
+        reinterpret_cast<void*>(&Detour_UNewDofFilterDraw),
+        reinterpret_cast<void**>(&g_orig_unew_dof_filter_draw));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uradial_blur_filter_draw, "uRadialBlurFilter::draw", g_base + kRvaHookURadialBlurFilterDraw,
+        kPrologueURadialBlurFilterDraw, sizeof(kPrologueURadialBlurFilterDraw),
+        reinterpret_cast<void*>(&Detour_URadialBlurFilterDraw),
+        reinterpret_cast<void**>(&g_orig_uradial_blur_filter_draw));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_udepth_color_filter_draw, "uDepthColorFilter::draw", g_base + kRvaHookUDepthColorFilterDraw,
+        kPrologueUDepthColorFilterDraw, sizeof(kPrologueUDepthColorFilterDraw),
+        reinterpret_cast<void*>(&Detour_UDepthColorFilterDraw),
+        reinterpret_cast<void**>(&g_orig_udepth_color_filter_draw));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_scamera_set_active_cam_raw, "sCamera::setActiveCamRaw",
+        g_base + kRvaHookSCameraSetActiveCamRaw,
+        kPrologueSCameraSetActiveCamRaw, sizeof(kPrologueSCameraSetActiveCamRaw),
+        reinterpret_cast<void*>(&Detour_SCameraSetActiveCamRaw),
+        reinterpret_cast<void**>(&g_orig_scamera_set_active_cam_raw));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhcamera_blend_to_cam, "sMhCamera::blendToCam",
+        g_base + kRvaHookSMhCameraBlendToCam,
+        kPrologueSMhCameraBlendToCam, sizeof(kPrologueSMhCameraBlendToCam),
+        reinterpret_cast<void*>(&Detour_SMhCameraBlendToCam),
+        reinterpret_cast<void**>(&g_orig_smhcamera_blend_to_cam));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhcamera_return_to_main, "sMhCamera::returnToMainPlayerCam",
+        g_base + kRvaHookSMhCameraReturnToMain,
+        kPrologueSMhCameraReturnToMain, sizeof(kPrologueSMhCameraReturnToMain),
+        reinterpret_cast<void*>(&Detour_SMhCameraReturnToMain),
+        reinterpret_cast<void**>(&g_orig_smhcamera_return_to_main));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhcamera_return_to_main_2, "sMhCamera::returnToMainPlayerCam2",
+        g_base + kRvaHookSMhCameraReturnToMain2,
+        kPrologueSMhCameraReturnToMain2, sizeof(kPrologueSMhCameraReturnToMain2),
+        reinterpret_cast<void*>(&Detour_SMhCameraReturnToMain2),
+        reinterpret_cast<void**>(&g_orig_smhcamera_return_to_main_2));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_smhcamera_return_to_main_instant, "sMhCamera::returnToMainPlayerCamInstant",
+        g_base + kRvaHookSMhCameraReturnToMainInstant,
+        kPrologueSMhCameraReturnToMainInstant, sizeof(kPrologueSMhCameraReturnToMainInstant),
+        reinterpret_cast<void*>(&Detour_SMhCameraReturnToMainInstant));
+
+    ok = ok && InstallTrampolineHook(
         g_arena, g_hk_plmaster_read_pad, "PlMaster::readPadIntoVPad", g_base + kRvaHookPlMasterReadPad,
         kProloguePlMasterReadPad, sizeof(kProloguePlMasterReadPad),
         reinterpret_cast<void*>(&Detour_PlMasterReadPad),
         reinterpret_cast<void**>(&g_orig_plmaster_read_pad));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_plmaster_update_slinger_aim_flags, "PlMaster::updateSlingerAimFlags",
+        g_base + kRvaHookPlMasterUpdateSlingerAimFlags,
+        kProloguePlMasterUpdateSlingerAimFlags, sizeof(kProloguePlMasterUpdateSlingerAimFlags),
+        reinterpret_cast<void*>(&Detour_PlMasterUpdateSlingerAimFlags),
+        reinterpret_cast<void**>(&g_orig_plmaster_update_slinger_aim_flags));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_umhgui_move, "uMhGUI::move", g_base + kRvaHookUMhGuiMove,
@@ -3173,6 +3765,61 @@ bool InstallAllHooks() {
         kPrologueSMhGuiUpdateItemBar, sizeof(kPrologueSMhGuiUpdateItemBar),
         reinterpret_cast<void*>(&Detour_SMhGuiUpdateItemBar),
         reinterpret_cast<void**>(&g_orig_smhgui_update_item_bar));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhwwise_update_listener, "sMhWwiseManager::updateListener",
+        g_base + kRvaHookSMhWwiseUpdateListener,
+        kPrologueSMhWwiseUpdateListener, sizeof(kPrologueSMhWwiseUpdateListener),
+        reinterpret_cast<void*>(&Detour_SMhWwiseUpdateListener),
+        reinterpret_cast<void**>(&g_orig_smhwwise_update_listener));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_swwise_bgm_move, "sWwiseBgmManager::move",
+        g_base + kRvaHookSWwiseBgmManagerMove,
+        kPrologueSWwiseBgmManagerMove, sizeof(kPrologueSWwiseBgmManagerMove),
+        reinterpret_cast<void*>(&Detour_SWwiseBgmManagerMove),
+        reinterpret_cast<void**>(&g_orig_swwise_bgm_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_swwise_spacial_move, "sWwiseSpacialData::move",
+        g_base + kRvaHookSWwiseSpacialDataMove,
+        kPrologueSWwiseSpacialDataMove, sizeof(kPrologueSWwiseSpacialDataMove),
+        reinterpret_cast<void*>(&Detour_SWwiseSpacialDataMove),
+        reinterpret_cast<void**>(&g_orig_swwise_spacial_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_ugui_hud_slinger_apply_msg, "uGuiHudSlinger::applyMsg",
+        g_base + kRvaHookUGuiHudSlingerApplyMsg,
+        kPrologueUGuiHudSlingerApplyMsg, sizeof(kPrologueUGuiHudSlingerApplyMsg),
+        reinterpret_cast<void*>(&Detour_UGuiHudSlingerApplyMsg),
+        reinterpret_cast<void**>(&g_orig_ugui_hud_slinger_apply_msg));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_scamera_world_to_screen, "sCamera::worldToScreen",
+        g_base + kRvaHookSCameraWorldToScreen,
+        kPrologueSCameraWorldToScreen, sizeof(kPrologueSCameraWorldToScreen),
+        reinterpret_cast<void*>(&Detour_SCameraWorldToScreen),
+        reinterpret_cast<void**>(&g_orig_scamera_world_to_screen));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_smhgui_show_pop_icon, "sMhGUI::showPopIcon",
+        g_base + kRvaHookSMhGuiShowPopIcon,
+        kPrologueSMhGuiShowPopIcon, sizeof(kPrologueSMhGuiShowPopIcon),
+        reinterpret_cast<void*>(&Detour_SMhGuiShowPopIcon),
+        reinterpret_cast<void**>(&g_orig_smhgui_show_pop_icon));
+
+    ok = ok && InstallDirectReplaceHook(
+        g_hk_smhgui_hide_pop_icon, "sMhGUI::hidePopIcon",
+        g_base + kRvaHookSMhGuiHidePopIcon,
+        kPrologueSMhGuiHidePopIcon, sizeof(kPrologueSMhGuiHidePopIcon),
+        reinterpret_cast<void*>(&Detour_SMhGuiHidePopIcon));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_ccamshakemgr_update, "cCamShakeMgr::update",
+        g_base + kRvaHookCCamShakeMgrUpdate,
+        kPrologueCCamShakeMgrUpdate, sizeof(kPrologueCCamShakeMgrUpdate),
+        reinterpret_cast<void*>(&Detour_CCamShakeMgrUpdate),
+        reinterpret_cast<void**>(&g_orig_ccamshakemgr_update));
 
     if (!ok) {
         SetOrigRequestItemFn(nullptr);
@@ -3215,6 +3862,142 @@ void* GetHostMainPlayer(void* sPl) {
         fn = EngineFn<FnSPlayerGetMainPlayer_t>(g_base, kRvaHookSPlayerGetMainPlayer);
     }
     return fn(sPl);
+}
+
+void SyncAudioFocusPlayer(void* excludingPl) {
+    void* targetPl = ResolveViewFocusPlayer(excludingPl);
+    void* csMgr = EngineFn<FnCUnitRefGetMgr_t>(g_base, kRvaFnCUnitRefGetMgr)();
+    const auto assignUnitRef = EngineFn<FnCUnitRefAssign_t>(g_base, kRvaFnCUnitRefAssign);
+    const auto rebindRef = [&](void* obj, std::size_t off, bool onlyIfNonNull) {
+        if (!obj) return;
+        void* cur = CRefAt<void*>(obj, off);
+        const bool retiring = excludingPl && cur == excludingPl;
+        const bool needsFocus = targetPl && cur != targetPl && (!onlyIfNonNull || cur);
+        if (retiring || needsFocus) {
+            assignUnitRef(csMgr, targetPl, static_cast<std::uint8_t*>(obj) + off);
+        }
+    };
+
+    void* bgm = ReadGlobalPtr(g_base, kRvaGlobalSWwiseBgmManager);
+    rebindRef(bgm, kOffSWwiseBgmPlayerRef, false);
+    rebindRef(bgm, kOffSWwiseBgmAltPlayerRef, true);
+    rebindRef(ReadGlobalPtr(g_base, kRvaGlobalSWwiseSpacialData), kOffSWwiseSpacialPlayerRef, false);
+}
+
+void EnsureAllyCameraColIsolated(LocalPlayerContext& ctx, void* cam) {
+    void* objColl = cam ? CRefAt<void*>(cam, kOffUMhCamObjColl) : nullptr;
+    if (!objColl || !CRefAt<void*>(objColl, kOffCpObjCollSlot0Res)) return;
+
+    auto& clone = ctx.cam_col;
+    if (clone.obj_coll.load(std::memory_order_acquire) != objColl) {
+        if (g_shutting_down.load(std::memory_order_acquire)) return;
+        clone.obj_coll.store(nullptr, std::memory_order_release);
+        std::uint32_t nodeCount = 0U;
+        for (std::uint32_t idx = 0; idx < PlayerCamColClone::kMaxNodes; ++idx) {
+            clone.orig_geom[idx] = nullptr;
+            void* node = g_orig_cpobjcoll_get_coll_node(objColl, 0U, idx);
+            void* rGeom = node ? CRefAt<void*>(node, kOffCCollNodeRCollGeom) : nullptr;
+            if (!rGeom || !CRefAt<std::uint32_t>(rGeom, kOffRCollGeomCount)) continue;
+            auto geoms = CRefAt<void**>(rGeom, kOffRCollGeomData);
+            if (!geoms || !geoms[0]) continue;
+
+            clone.orig_node[idx] = node;
+            clone.orig_geom[idx] = geoms[0];
+            std::memcpy(clone.c_coll_geom[idx], geoms[0], sizeof(clone.c_coll_geom[idx]));
+            clone.geom_ptr_slot[idx] = clone.c_coll_geom[idx];
+            std::memcpy(clone.r_coll_geom[idx], rGeom, sizeof(clone.r_coll_geom[idx]));
+            RefAt<std::uint32_t>(clone.r_coll_geom[idx], kOffRCollGeomCount) = 1U;
+            RefAt<void**>(clone.r_coll_geom[idx], kOffRCollGeomData) = &clone.geom_ptr_slot[idx];
+            std::memcpy(clone.c_coll_node[idx], node, sizeof(clone.c_coll_node[idx]));
+            RefAt<void*>(clone.c_coll_node[idx], kOffCCollNodeRCollGeom) = clone.r_coll_geom[idx];
+            nodeCount = idx + 1U;
+        }
+        clone.node_count = nodeCount;
+        clone.patched_node_count = 0U;
+        if (!nodeCount) return;
+        clone.obj_coll.store(objColl, std::memory_order_release);
+    }
+    PatchLiveCameraColGeoms(ctx, objColl);
+}
+
+void ReleaseAllyCameraCol(LocalPlayerContext& ctx, void* cam) {
+    auto& clone = ctx.cam_col;
+    void* objColl = clone.obj_coll.exchange(nullptr, std::memory_order_acq_rel);
+    if (objColl && IsUnitLive(cam) && CRefAt<void*>(cam, kOffUMhCamObjColl) == objColl) {
+        RebindLiveCameraColGeoms(clone, objColl, true);
+    }
+    clone.node_count = 0U;
+    clone.patched_node_count = 0U;
+}
+
+void ResetActiveFilterCtrlCache() noexcept {
+    g_active_filter_ctrl = nullptr;
+}
+
+void SyncViewFocusFilterUnits(void* excludingPl) {
+    const auto hostPlayer = [] { return GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer)); };
+    const auto playerCtrl = [](void* pl) -> void* {
+        if (!IsUnitLive(pl)) return nullptr;
+        const auto* ctx = g_players.FindByPlayer(pl);
+        return ctx && !ctx->IsHost() ? ctx->identity.ctrl.load(std::memory_order_acquire)
+                                     : CRefAt<void*>(pl, kOffUPlayerHmCtrl);
+    };
+    const bool hostOnly = ShouldForceHostFocus();
+    void* desiredPl = hostOnly ? hostPlayer() : ResolveViewFocusPlayer(excludingPl);
+    void* desiredCtrl = desiredPl != excludingPl ? playerCtrl(desiredPl) : nullptr;
+    if (!excludingPl && desiredCtrl && desiredCtrl == g_active_filter_ctrl) return;
+
+    void* sRender = ReadGlobalPtr(g_base, kRvaGlobalSMhRender);
+    if (!sRender) {
+        ResetActiveFilterCtrlCache();
+        return;
+    }
+    const auto removeFilter = EngineFn<FnSMhRenderFilter_t>(g_base, kRvaFnSMhRenderRemoveFilter);
+    const auto addFilter = EngineFn<FnSMhRenderFilter_t>(g_base, kRvaFnSMhRenderAddFilter);
+    const auto applyFilters = [&](void* ctrl, bool add) {
+        if (!ctrl || (!add && ctrl == desiredCtrl)) return;
+        for (std::size_t off : kPlFilterUnitOffsets) {
+            void* fUnit = CRefAt<void*>(ctrl, kOffPlMasterFilterCtrl + off);
+            if (!IsUnitLive(fUnit)) continue;
+            removeFilter(sRender, fUnit);
+            if (add) addFilter(sRender, fUnit);
+        }
+    };
+
+    void* host = hostOnly ? desiredPl : hostPlayer();
+    applyFilters(playerCtrl(host), false);
+    g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
+        void* ally = ctx.identity.player.load(std::memory_order_acquire);
+        if (ally != excludingPl && IsUnitLive(ally)) {
+            applyFilters(ctx.identity.ctrl.load(std::memory_order_acquire), false);
+        }
+    });
+    applyFilters(playerCtrl(excludingPl), false);
+    applyFilters(desiredCtrl, true);
+    g_active_filter_ctrl = desiredCtrl;
+}
+
+void ReleaseGlobalCameraRefs(void* dyingCam) {
+    if (!dyingCam) return;
+    void* sCam = ReadGlobalPtr(g_base, kRvaGlobalSMhCamera);
+    if (!sCam) return;
+    auto* interp = static_cast<std::uint8_t*>(CRefAt<void*>(sCam, kOffSMhCameraInterpCam));
+    bool detachedInterp = false;
+    if (interp && IsUnitLive(interp)) {
+        const bool clearFrom = CRefAt<void*>(interp, kOffInterpCamFromRef) == dyingCam;
+        const bool clearTo = CRefAt<void*>(interp, kOffInterpCamToRef) == dyingCam;
+        if (clearFrom || clearTo) {
+            StopCameraInterpolation(interp, clearFrom, clearTo);
+            detachedInterp = true;
+        }
+    }
+
+    auto& active = RefAt<void*>(sCam, kOffSMhCameraActive);
+    if (active == dyingCam || (detachedInterp && active == interp)) {
+        void* hostCam = GetLiveHostCamera();
+        active = hostCam != dyingCam ? hostCam : nullptr;
+        if (active) RefAt<std::uint8_t>(sCam, kOffSMhCameraVp0ActiveFlag) = 1U;
+    }
 }
 
 bool IsHostMainPlayer(void* sPl, const void* pl) {

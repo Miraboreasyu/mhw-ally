@@ -19,7 +19,7 @@ enum AllyInteractKind : std::int32_t {
     kInteractWingdrake     = 2, // uEnemy LifeRideManager (priority 0x0B, msgType 5, Wingdrake IDs only)
     kInteractCarve         = 3, // uEnemy (+0x1DE70) & uEmDetachParts (+0x7640) cEmPopHolder (msgType 2, prio 3/7/8)
     kInteractCampWingdrake = 4, // uGm063 / uGm063_200 camp transport wingdrake (msgType 3, specialType 0xA8)
-    kInteractWedgeBeetle   = 5  // uGimmick wedge beetle grapple (msgType 3, specialType 0x24)
+    kInteractWedgeBeetle   = 5  // uAnimal036 wedge beetle grapple (msgType 3)
 };
 
 // Clear per-ally pickup/carve/camp-intro isolation tables (call on despawn / area change).
@@ -36,6 +36,7 @@ void RunAllySActBtnMove(LocalPlayerContext& ctx, void* sActBtn, FnVoidPtr_t orig
 // Hook helpers called from game_hooks.cpp detours.
 // Bool handlers return true if the call was handled/suppressed for ally (caller must NOT call original).
 bool HandleAllyGimmickOnMessage(void* gm, void* msg);
+bool HandleAllyWedgeBeetleOnMessage(void* beetle, void* msg, FnUnitOnMessage_t origOnMessage);
 bool HandleAllyUGm000OnMessage(void* gm, void* msg);
 bool HandleAllyEnemyOnMessage(void* enemy, void* msg);
 bool HandleAllyDetachPartsOnMessage(void* part, void* msg);

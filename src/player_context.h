@@ -193,6 +193,23 @@ struct PlayerInventoryState {
     void ClearLoadoutSpec();
 };
 
+struct PlayerCamColClone {
+    static constexpr std::size_t kMaxNodes = 4U;
+    static constexpr std::size_t kSizeCCollNode = 0x58U;
+    static constexpr std::size_t kSizeRCollGeom = 0xC8U;
+    static constexpr std::size_t kSizeCCollGeom = 0x70U;
+
+    std::atomic<void*> obj_coll{nullptr};
+    std::uint32_t node_count = 0U;
+    std::uint32_t patched_node_count = 0U;
+    void* orig_node[kMaxNodes] = {};
+    void* orig_geom[kMaxNodes] = {};
+    void* geom_ptr_slot[kMaxNodes] = {};
+    alignas(16) std::uint8_t c_coll_node[kMaxNodes][kSizeCCollNode] = {};
+    alignas(16) std::uint8_t r_coll_geom[kMaxNodes][kSizeRCollGeom] = {};
+    alignas(16) std::uint8_t c_coll_geom[kMaxNodes][kSizeCCollGeom] = {};
+};
+
 struct PlayerCameraState {
     bool has_virtual_cam = false;
     float virtual_cam_yaw = 0.0f;
@@ -359,6 +376,7 @@ struct LocalPlayerContext {
     PlayerInputState input;
     PlayerInventoryState inventory;
     PlayerCameraState camera;
+    PlayerCamColClone cam_col;
     PlayerInteractState interact;
     PlayerPolicyState policy;
     PlayerHudSnapshot hud;
@@ -388,6 +406,7 @@ public:
     LocalPlayerContext* FindActiveAllyByPlayer(const void* handle) noexcept;
     LocalPlayerContext* FindAllyByCtrl(const void* handle) noexcept;
     LocalPlayerContext* FindAllyByCam(const void* handle) noexcept;
+    LocalPlayerContext* FindAllyByObjColl(const void* objColl) noexcept;
     LocalPlayerContext* FindActiveAllyByCam(const void* handle) noexcept;
     LocalPlayerContext* FindAllyByWeapon(const void* handle) noexcept;
     LocalPlayerContext* FindAllyByOwnedUnit(const void* handle) noexcept;

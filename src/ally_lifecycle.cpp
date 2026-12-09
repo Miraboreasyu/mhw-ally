@@ -19,25 +19,21 @@ namespace {
 
 
 bool InitAllyPlMasterFilters(void* ctrl) {
-    void* filterCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + 0x1028U;
+    void* filterCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterFilterCtrl;
     void** filterVft = CRefAt<void**>(filterCtrl, 0);
     if (filterVft && filterVft[5]) {
         reinterpret_cast<void(__fastcall*)(void*)>(filterVft[5])(filterCtrl);
     }
-    void* filterEvtCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + 0x10D8U;
+    void* filterEvtCtrl = reinterpret_cast<std::uint8_t*>(ctrl) + kOffPlMasterFilterEvtCtrl;
     void** filterEvtVft = CRefAt<void**>(filterEvtCtrl, 0);
     if (filterEvtVft && filterEvtVft[5]) {
         reinterpret_cast<void(__fastcall*)(void*, void*)>(filterEvtVft[5])(filterEvtCtrl, filterCtrl);
     }
     if (void* sRender = ReadGlobalPtr(g_base, kRvaGlobalSMhRender)) {
-        auto removeFilter = EngineFn<FnSMhRenderRemoveFilter_t>(g_base, kRvaFnSMhRenderRemoveFilter);
-        constexpr std::size_t kFilterUnitOffs[3] = {0x58U, 0x70U, 0x88U};
-        for (std::size_t off : kFilterUnitOffs) {
+        auto removeFilter = EngineFn<FnSMhRenderFilter_t>(g_base, kRvaFnSMhRenderRemoveFilter);
+        for (std::size_t off : kPlFilterUnitOffsets) {
             void* fUnit = CRefAt<void*>(filterCtrl, off);
-            if (fUnit) {
-                removeFilter(sRender, fUnit);
-                RefAt<std::uint32_t>(fUnit, 0x48U) = 0U;
-            }
+            if (fUnit) removeFilter(sRender, fUnit);
         }
     }
     return true;
@@ -72,6 +68,7 @@ void KillAllyCameraAndDummy(void* ctrl, void* cam, void* preReadDummy = nullptr)
 void AbortPlMasterUpgrade(LocalPlayerContext& ctx, void* pl, void* ctrl, const char* why) {
     Logf("[ALLY] UpgradeAllyToPlMaster aborted: %s (pl=%p, ctrl=%p).", why, pl, ctrl);
     void* cam = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
+    ReleaseAllyCameraCol(ctx, cam);
     void* dummyParent = ctrl ? CRefAt<void*>(ctrl, kOffPlMasterCamCtrl + kOffPlCamCtrlDummyParent) : nullptr;
     if (pl) {
         RefAt<void*>(pl, kOffUPlayerHmCtrl)    = nullptr;
@@ -118,7 +115,8 @@ void RecordPendingDtor(LocalPlayerContext& ctx, void* pl, void* ctrl) {
     ctx.identity.pending_dtors[0].ctrl.store(ctrl, std::memory_order_release);
 }
 
-void ResetAllyLocalState(LocalPlayerContext& ctx) {
+void ResetAllyLocalState(LocalPlayerContext& ctx, void* cam) {
+    ReleaseAllyCameraCol(ctx, cam);
     RefreshMoveLine10Serial();
     if (CurrentMoveSimContext() == &ctx) ClearMoveSimContext();
     ctx.inventory.pouch.Clear();
@@ -667,10 +665,13 @@ void DespawnAllyMainThread(LocalPlayerContext& ctx, const char* reason) {
     const auto prevState = ctx.identity.state.exchange(kStateIdle, std::memory_order_acq_rel);
     g_focus.ClearIfSlot(ctx.identity.slot_id);
     RebindAllTrackedHudToHost();
-    void* pl   = ctx.identity.player.exchange(nullptr, std::memory_order_acq_rel);
+    void* pl   = ctx.identity.player.load(std::memory_order_acquire);
+    SyncAudioFocusPlayer(pl);
+    SyncViewFocusFilterUnits(pl);
+    ctx.identity.player.store(nullptr, std::memory_order_release);
     void* ctrl = ctx.identity.ctrl.exchange(nullptr, std::memory_order_acq_rel);
     void* cam  = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
-    ResetAllyLocalState(ctx);
+    ResetAllyLocalState(ctx, cam);
 
     // Keep g_allyPlMasterVft attached so uPlayer::~uPlayer invokes Detour_AllyPlMasterDtor
     // (vft[0]) and suppresses sTime::killEffects on the host's global sTime singleton.
@@ -679,11 +680,13 @@ void DespawnAllyMainThread(LocalPlayerContext& ctx, const char* reason) {
         if (ctrl) {
             RecordPendingDtor(ctx, pl, ctrl);
         }
+        ReleaseGlobalCameraRefs(cam);
         if (void* sUnit = ReadGlobalPtr(g_base, kRvaGlobalSMhUnit)) {
             EngineFn<FnSMhUnitKill_t>(g_base, kRvaFnSMhUnitKill)(sUnit, pl);
         }
         KillAllyCameraAndDummy(nullptr, cam, dummyParent);
     } else if (cam) {
+        ReleaseGlobalCameraRefs(cam);
         KillAllyCameraAndDummy(nullptr, cam, nullptr);
     }
 
@@ -739,6 +742,8 @@ static void TickOneAllyPre(LocalPlayerContext& ctx, void* /*sPl*/) {
         const int32_t curArea = GetCurrentAreaId(g_base);
         if (demoState >= 2U) {
             DespawnAllyMainThread(ctx, "event_demo_start");
+        } else if (IsQuestExiting(g_base)) {
+            DespawnAllyMainThread(ctx, "quest_exit");
         } else if (curArea <= 0 || (ctx.identity.spawn_area_id > 0 && curArea != ctx.identity.spawn_area_id)) {
             DespawnAllyMainThread(ctx, "area_changed");
         }
@@ -760,8 +765,8 @@ static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
             ctx.identity.player.store(nullptr, std::memory_order_release);
             ctx.identity.ctrl.store(nullptr, std::memory_order_release);
             void* deadCam = ctx.identity.cam.exchange(nullptr, std::memory_order_acq_rel);
+            ResetAllyLocalState(ctx, deadCam);
             KillAllyCameraAndDummy(nullptr, deadCam, nullptr);
-            ResetAllyLocalState(ctx);
             EngineFn<FnSPlayerRemoveSlot_t>(g_base, kRvaFnSPlayerRemoveSlot)(sPl, ctx.identity.synthetic_steam_id);
             EngineFn<FnSPlayerRebuildList_t>(g_base, kRvaFnSPlayerRebuildGlobalList)(sPl);
         } else {
@@ -905,6 +910,7 @@ static void TickOneAllyPost(LocalPlayerContext& ctx, void* sPl) {
                 csMgr, pl, reinterpret_cast<std::uint8_t*>(cam) + kOffUMhCamTargetPlayer);
         }
         EngineFn<FnUPlayerAttachCamera_t>(g_base, kRvaFnUPlayerAttachCamera)(pl, cam);
+        EnsureAllyCameraColIsolated(ctx, cam);
         ctx.identity.cam.store(cam, std::memory_order_release);
 
         ctx.identity.player.store(pl, std::memory_order_release);
@@ -1111,6 +1117,11 @@ void UpgradeAllyToPlMaster(LocalPlayerContext& ctx, void* pl) {
         }
         EngineFn<FnVoidPtr_t>(g_base, kRvaFnCamInterpInitRes)(
             reinterpret_cast<std::uint8_t*>(allyCam) + kOffUMhCamInterp);
+        if (void* wp = CRefAt<void*>(pl, kOffUPlayerCurWeapon); wp && IsUnitLive(wp)) {
+            EngineFn<FnCamInterpSetWpTable_t>(g_base, kRvaFnCamInterpSetWpTable)(
+                reinterpret_cast<std::uint8_t*>(allyCam) + kOffUMhCamInterp,
+                reinterpret_cast<std::uint8_t*>(wp) + kOffWeaponCamSetting);
+        }
         std::uint32_t presetIdx = 0U;
         if (CRefAt<char>(pl, kOffUPlayerIsHubMode) != 0) {
             presetIdx = static_cast<std::uint32_t>(static_cast<std::uint8_t>(
@@ -1156,7 +1167,7 @@ void UpgradeAllyToPlMaster(LocalPlayerContext& ctx, void* pl) {
     if (!camCtrlReady) {
         RefAt<std::uint32_t>(ctrl, 0x3388U) = 0x66U;
     }
-    RefAt<std::uint8_t>(pl, kOffUPlayerRumbleFlag) = 1U;
+    RefAt<std::uint8_t>(pl, kOffUPlayerRumbleFlag) = 0U;
     EngineFn<FnUHumanSetSpecialFlag_t>(g_base, kRvaFnUHumanSetSpecialFlag)(pl, 0U);
     RebuildAllySkillsSync(pl);
     ApplyAllyMealBuffs(ctx, ReadGlobalPtr(g_base, kRvaGlobalSPlayer), pl);
@@ -1269,18 +1280,24 @@ void TickAllyLifecyclePost(void* sPl) {
 void DespawnAllAlliesMainThread(const char* reason) {
     g_focus.ResetToHost();
     RebindAllTrackedHudToHost();
-    if (reason && (std::strcmp(reason, "stage_finalize") == 0 ||
-                   std::strcmp(reason, "lobby_finalize") == 0)) {
+    const bool finalizing = reason && (std::strcmp(reason, "stage_finalize") == 0 ||
+                                       std::strcmp(reason, "lobby_finalize") == 0);
+    if (finalizing) {
         ClearTrackedHudUnits();
     }
     g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
         if (ctx.IsNonIdle()) DespawnAllyMainThread(ctx, reason);
     });
+    if (finalizing) ResetActiveFilterCtrlCache();
 }
 
 void RestoreAllAllyVtablesForUnload() {
     g_focus.ResetToHost();
-    g_players.ForEachAlly([](LocalPlayerContext& ctx) { RestoreAllyVtableForUnload(ctx); });
+    if (g_hooks_ok.load(std::memory_order_acquire)) SyncViewFocusFilterUnits();
+    g_players.ForEachAlly([](LocalPlayerContext& ctx) {
+        ReleaseAllyCameraCol(ctx, ctx.identity.cam.load(std::memory_order_acquire));
+        RestoreAllyVtableForUnload(ctx);
+    });
 }
 
 } // namespace mhw_ally

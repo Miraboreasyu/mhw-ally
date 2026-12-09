@@ -41,13 +41,35 @@ CALLER_TABLES_H = os.path.join(SRC_DIR, "caller_tables.h")
 GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
 
 # (display_name, rva, expected_bytes, hook_kind)
-# 124 hooks: 104 Trampoline and 20 DirectReplace.
+# 146 hooks: 124 Trampoline and 22 DirectReplace.
 PROLOGUES = [
+    ("uWp12::updateScopeZoom", 0x21474E0, bytes.fromhex("48 89 5C 24 10 57 48 83 EC 70 8B 81 38 28 00 00"), "Trampoline"),
+    ("cpObjCollision::getCollNode", 0x12DC780, bytes.fromhex("40 53 48 83 EC 20 8B C2 48 8D 1C C1 48 8B 8B D0 00 00 00"), "Trampoline"),
+    ("cPlCameraController::move", 0x12A0530, bytes.fromhex("4C 8B DC 55 56 49 8D 6B B8 48 81 EC 38 01 00 00"), "Trampoline"),
+    ("uAnimal036::updateAimCol", 0x1BF2D80, bytes.fromhex("48 89 5C 24 08 57 48 83 EC 30 48 8B F9 32 DB"), "Trampoline"),
+    ("uAnimal036::onMessage", 0x1BF2C70, bytes.fromhex("48 89 5C 24 08 57 48 83 EC 20 48 8B 02 48 8B D9"), "Trampoline"),
+    ("PlMaster::updateSlingerAimFlags", 0x11A46A0, bytes.fromhex("40 57 48 83 EC 70 48 8B F9 BA 83 00 00 00"), "Trampoline"),
+    ("sCamera::setActiveCamRaw", 0x0245CE0, bytes.fromhex("40 57 48 83 EC 20 80 79 30 00 48 89 5C 24 30 48 8B D9"), "Trampoline"),
+    ("sMhCamera::blendToCam", 0x1AC3840, bytes.fromhex("48 8B 81 B0 1D 00 00 4C 8B DA 4C 8B D1 48 85 C0"), "Trampoline"),
+    ("sMhCamera::returnToMainPlayerCam", 0x1AC38D0, bytes.fromhex("48 89 5C 24 08 57 48 83 EC 20 48 8B 81 B0 1D 00 00"), "Trampoline"),
+    ("sMhCamera::returnToMainPlayerCam2", 0x1AC4CE0, bytes.fromhex("48 89 5C 24 10 56 48 83 EC 20 48 8B D9 48 8B F2"), "Trampoline"),
+    ("sMhCamera::returnToMainPlayerCamInstant", 0x1AC4DD0, bytes.fromhex("40 53 48 83 EC 40 F3 0F 10 05 92 B0 38 01"), "DirectReplace"),
+    ("sWwiseBgmManager::move", 0x1B96DA0, bytes.fromhex("40 53 56 41 55 48 83 EC 60 48 8B 51 50 4C 8B E9"), "Trampoline"),
+    ("sWwiseSpacialData::move", 0x1B9DF60, bytes.fromhex("48 89 5C 24 10 57 48 83 EC 20 80 B9 79 0F 00 00 01"), "Trampoline"),
+    ("uGuiHudSlinger::applyMsg", 0x1E5AE00, bytes.fromhex("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20"), "Trampoline"),
+    ("cCamShakeMgr::update", 0x028A300, bytes.fromhex("48 8B C4 55 41 56 48 81 EC 98 00 00 00 48 89 58 10"), "Trampoline"),
+    ("sCamera::worldToScreen", 0x13A5AD0, bytes.fromhex("48 89 5C 24 08 48 89 74 24 10 55 57 41 56"), "Trampoline"),
+    ("sMhGUI::hidePopIcon", 0x1AD94B0, bytes.fromhex("40 53 48 83 EC 20 80 79 30 00 48 8B D9 75 09"), "DirectReplace"),
+    ("sMhGUI::showPopIcon", 0x1AE9260, bytes.fromhex("48 89 5C 24 10 57 48 83 EC 40 48 8B D9 48 8B FA"), "Trampoline"),
+    ("sMhWwiseManager::updateListener", 0x1B20A10, bytes.fromhex("48 89 5C 24 08 55 48 8D 6C 24 A0 48 81 EC 60 01 00 00"), "Trampoline"),
     ("uMhGUI::move", 0x1FB6A70, bytes.fromhex("40 53 48 83 EC 40 8B 81 04 1D 00 00 48 8B D9"), "Trampoline"),
     ("uMhGUI::moveAfter", 0x1FB72D0, bytes.fromhex("48 8B C4 48 89 58 20 55 48 8D 68 B8 48 81 EC 40 01 00 00"), "Trampoline"),
     ("sMhGUI::processRadialItem", 0x1AEA0F0, bytes.fromhex("40 57 48 83 EC 50 48 89 5C 24 68 48 8B F9 48 89 74 24 48"), "Trampoline"),
     ("sMhGUI::updateItemBar", 0x1AE99C0, bytes.fromhex("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57"), "Trampoline"),
     ("sMhCamera::move", 0x1AC42F0, bytes.fromhex("48 8B C4 48 89 58 20 55 48 8D 68 B8 48 81 EC 40 01 00 00"), "Trampoline"),
+    ("uNewDofFilter::draw", 0x24233B0, bytes.fromhex("40 53 57 41 57 48 83 EC 20 80 B9 DD 01 00 00 00"), "Trampoline"),
+    ("uRadialBlurFilter::draw", 0x2481900, bytes.fromhex("48 89 5C 24 10 48 89 6C 24 18 57 48 83 EC 30"), "Trampoline"),
+    ("uDepthColorFilter::draw", 0x1C27A40, bytes.fromhex("40 53 55 57 48 81 EC 70 04 00 00 48 8B 9A D0 01 00 00"), "Trampoline"),
     ("sCamera::draw", 0x228E770, bytes.fromhex("48 89 5C 24 10 48 89 6C 24 18 56 41 54 41 55"), "Trampoline"),
     ("PlMaster::readPadIntoVPad", 0x11A9C50, bytes.fromhex("48 8B C4 48 89 58 10 48 89 68 18 48 89 70 20"), "Trampoline"),
 
@@ -794,12 +816,19 @@ PROLOGUES = [
 # Vtable-only methods verified in Ghidra 12.2 + text_1523.bin (preceded by INT3 0xCC padding)
 # that are not listed in the static mhw.db functions table.
 VTABLE_ONLY_HOOK_RVAS = {
+    0x24233B0,  # uNewDofFilter::draw
+    0x2481900,  # uRadialBlurFilter::draw
+    0x1C27A40,  # uDepthColorFilter::draw
     0x17A8040,  # cActUseItemModoridama::onUpdate
+    0x1B96DA0,  # sWwiseBgmManager::move
     0x1FA11A0,  # uMhCamera::move
 }
 
-# 187 engine call targets from engine_1523.h.
+# 193 engine call targets from engine_1523.h.
 CALL_TARGETS = [
+    ("uAnimal036::score", 0x1BF2110),
+    ("cSystem::unlock", 0x0246100),
+    ("cCameraInterp::setWpTable", 0x136EB90),
     ("cComponentManager::find", 0x2227D10),
     ("cpHealthManager::GetMaxHP", 0x1216920),
     ("uGUIHudItemWindow::refreshItems", 0x1E2E620),
@@ -825,10 +854,12 @@ CALL_TARGETS = [
     ("uPlayer::postCreateSetup", 0x2041700),
     ("sMhUnit::addBottom", 0x2219070),
     ("sMhUnit::kill", 0x2219370),
+    ("sMhRender::addFilter", 0x226CB90),
     ("sMhRender::removeFilter", 0x2279650),
     ("PlMaster::alloc", 0x11933B0),
     ("PlMaster::ctor", 0x11927A0),
     ("PlMaster::setPlayer", 0x1189220),
+    ("PlMaster::killSubCam", 0x1197130),
     ("PlBase::init", 0x11905A0),
     ("PlMaster::updateTimers", 0x1190B90),
     ("PlMaster::postCmd", 0x118E350),
@@ -982,6 +1013,7 @@ CALL_TARGETS = [
     ("sMhUnit::newUnit", 0x0A7E980),
     ("cPlCameraController::getHubIdx", 0x129F7C0),
     ("cPlCameraController::move", 0x12A0530),
+    ("cPlFilterEvtCtrl::move", 0x12BA6A0),
     ("cPlCameraController::init", 0x12A8A90),
     ("cCameraInterp::initRes", 0x136EBD0),
     ("cCameraInterp::update", 0x136ECF0),
@@ -1285,7 +1317,7 @@ def main() -> int:
         print(f"[FAIL] Unclassified kRva* constants in engine_1523.h: {sorted(unaccounted)}")
         ok = False
 
-    # 1. Cross-check kRvaHook* set vs PROLOGUES (124 hooks)
+    # 1. Cross-check kRvaHook* set vs PROLOGUES
     prologue_by_rva = {rva: (name, exp, kind) for name, rva, exp, kind in PROLOGUES}
     if len(prologue_by_rva) != len(PROLOGUES):
         print("[FAIL] Duplicate RVA inside PROLOGUES list")
@@ -1298,7 +1330,7 @@ def main() -> int:
         )
         ok = False
 
-    # 2. Cross-check kRvaFn* set vs CALL_TARGETS (187 call targets)
+    # 2. Cross-check kRvaFn* set vs CALL_TARGETS
     call_rva_set = {rva for _, rva in CALL_TARGETS}
     if len(call_rva_set) != len(CALL_TARGETS):
         print("[FAIL] Duplicate RVA inside CALL_TARGETS list")
@@ -1420,7 +1452,7 @@ def main() -> int:
     else:
         ok = False
 
-    # 5. Verify all 187 call targets have valid non-padding bytes in .text
+    # 5. Verify all call targets have valid non-padding bytes in .text
     bad_calls = 0
     for name, rva in CALL_TARGETS:
         off = (IMAGE_BASE + rva) - TEXT_VA
@@ -1462,10 +1494,11 @@ def main() -> int:
             f"[0x{text_rva_end:07X}, 0x{IMAGE_RVA_MAX:07X})"
         )
 
-    # 8. Verify caller_tables.h E8 return-RVA tables (125 + 127 + 17 + 30) and zero Deny/ExternalAllow overlap
-    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyNullHmCtrlRetRvas", 125, 0x19A5610) and ok
-    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyDenyIsMainRetRvas", 127, 0x1B42DA0) and ok
-    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyExternalAllowIsMainRetRvas", 17, 0x1B42DA0) and ok
+    # 8. Verify caller_tables.h E8 return-RVA tables and zero Deny/ExternalAllow overlap
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyNullHmCtrlRetRvas", 116, 0x19A5610) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyDenyIsMainRetRvas", 119, 0x1B42DA0) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyExternalAllowIsMainRetRvas", 19, 0x1B42DA0) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kViewFocusGetMainPlayerRetRvas", 6, 0x1B42010) and ok
     ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyCtrlSaveRetRvas", 30, 0x1B8DBB0) and ok
     deny_rvas = parse_u32_array(tables_text, "kAllyDenyIsMainRetRvas", CALLER_TABLES_H)
     ext_allow_rvas = parse_u32_array(tables_text, "kAllyExternalAllowIsMainRetRvas", CALLER_TABLES_H)

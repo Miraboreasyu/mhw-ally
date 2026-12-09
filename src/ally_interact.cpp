@@ -5,6 +5,7 @@
 #include "ally_sim.h"
 #include "ally_state.h"
 #include "engine_1523.h"
+#include "game_hooks.h"
 #include "log.h"
 
 #include <algorithm>
@@ -16,13 +17,13 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mhw_ally {
 namespace {
 
-// Verified from uGimmick::getDti (0x141CEA8F0: lea rax, [rip+0x333E179] -> 0x145028A70).
-constexpr std::uintptr_t kRvaDtiUGimmickLocal = 0x5028A70U;
+std::unordered_map<const void*, std::int32_t> g_wedge_scores[kMaxLocalPlayers];
 
 double GetMonotonicSec() {
     return static_cast<double>(GetTickCount64()) * 0.001;
@@ -126,8 +127,8 @@ bool IsUnitByDti(const void* unit, std::uintptr_t targetDtiRva) {
     return false;
 }
 
-bool IsUnitGimmick(const void* unit) {
-    return IsUnitByDti(unit, kRvaDtiUGimmickLocal);
+bool IsUnitWedgeBeetle(const void* unit) {
+    return IsUnitByDti(unit, kRvaDtiUAnimal036);
 }
 
 bool IsUnitUGm000(const void* unit) {
@@ -549,7 +550,11 @@ bool HandleAllyCarveUnitOnMessage(void* unit, std::size_t hagOff, const char* un
     auto* sender = FindInteractionSender(msg, msgId);
     if (!sender) return false;
     auto& ctx = *sender;
-    if (msgId == 0x0DU || msgId == 0x0FU || msgId == 0x46U) {
+    if (msgId == 0x0DU) {
+        // 0x0D = hover HUD; pass through only when the sender Ally is the viewed player.
+        return !(sender == g_focus.GetViewFocusContext() && CurrentAllyContext() == sender);
+    }
+    if (msgId == 0x0FU || msgId == 0x46U) {
         return true;
     }
 
@@ -622,49 +627,14 @@ InteractPolicy ResolveInteractPolicy(LocalPlayerContext& ctx, const AllyFrameInp
 
 struct InteractAim {
     float pos[3];
-    float dir[3];
-    const void* target;
     const void* currentBeetle;
-    bool aiming;
 };
 
-InteractAim ReadInteractAim(const void* ally, const AllyFrameInput& input) {
+InteractAim ReadInteractAim(const void* ally) {
     InteractAim aim{};
     ReadWorldPosWithFallback(nullptr, ally, aim.pos);
-    aim.target = CRefAt<void*>(ally, kOffUPlayerAimTargetUnit);
-    if (!IsUnitLive(aim.target)) aim.target = nullptr;
     aim.currentBeetle = CRefAt<std::uint32_t>(ally, 0xE5C0U) != 0U ? CRefAt<void*>(ally, 0xE4F0U) : nullptr;
-    aim.aiming = (CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags1) & 8U) != 0U ||
-                 CRefAt<std::int32_t>(ally, kOffUPlayerAimMode) > 0;
-
-    const float fx = CRefAt<float>(ally, kOffUPlayerForward);
-    const float fz = CRefAt<float>(ally, kOffUPlayerForward + 8U);
-    const float fwdSq = fx * fx + fz * fz;
-    aim.dir[2] = 1.0f;
-    if (fwdSq > 1e-6f) {
-        const float inv = 1.0f / std::sqrt(fwdSq);
-        aim.dir[0] = fx * inv;
-        aim.dir[2] = fz * inv;
-    }
-
-    const auto* direction = input.has_explicit_aim ? input.aim_dir : &CRefAt<float>(ally, kOffUPlayerAimVec3D);
-    const float lenSq = direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2];
-    if (lenSq > 1e-6f) {
-        const float inv = 1.0f / std::sqrt(lenSq);
-        for (std::size_t i = 0; i < 3; ++i) aim.dir[i] = direction[i] * inv;
-    }
     return aim;
-}
-
-bool IsAimedBeetle(const void* owner, const float pos[3], const InteractAim& aim) {
-    const float dx = pos[0] - aim.pos[0];
-    const float dy = pos[1] - (aim.pos[1] + 130.0f);
-    const float dz = pos[2] - aim.pos[2];
-    const float distSq = dx * dx + dy * dy + dz * dz;
-    if (owner == aim.target) return distSq <= 2600.0f * 2600.0f;
-    if (!aim.aiming || distSq <= 1.0f || distSq > 2200.0f * 2200.0f) return false;
-    const float dot = (dx * aim.dir[0] + dy * aim.dir[1] + dz * aim.dir[2]) / std::sqrt(distSq);
-    return dot >= 0.85f;
 }
 
 bool IsWithinSupplementRange(const float pos[3], const InteractAim& aim, float maxXZ, float maxY) {
@@ -748,18 +718,12 @@ bool ClassifyCandidate(const void* entry, const PushedCand* pushed, const Intera
             candidate.kind = kInteractCampWingdrake;
             return true;
         }
-        if (!policy.Allows(MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE) || owner == aim.currentBeetle ||
-            !IsUnitGimmick(owner) || CRefAt<std::uint32_t>(owner, kOffUGimmickSpecialType) != 0x24U) {
-            return false;
+        if (pushed && policy.Allows(MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE) &&
+            owner != aim.currentBeetle && IsUnitWedgeBeetle(owner)) {
+            candidate.kind = kInteractWedgeBeetle;
+            return true;
         }
-        if (!pushed) {
-            const auto* po = unit + kOffUGimmickPassiveObj;
-            if (CRefAt<std::uint8_t>(po, 0x78U) == 0U || CRefAt<std::uint8_t>(po, 0x79U) == 0U) return false;
-            ReadWorldPosWithFallback(po + 0x50U, owner, candidate.pos);
-            if (!IsAimedBeetle(owner, candidate.pos, aim)) return false;
-        }
-        candidate.kind = kInteractWedgeBeetle;
-        return true;
+        return false;
     }
 
     if (msgType != 2U || (!pushed && !tracked.Contains(owner))) return false;
@@ -845,8 +809,8 @@ std::vector<SceneCandidate> CollectSceneCandidates(void* actBtn, const PushedCan
             candidates.push_back(candidate);
         }
     }
+    if (tracked.count == 0) return candidates;
     const auto resolvedCount = candidates.size();
-    if (!policy.Allows(MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE) && tracked.count == 0) return candidates;
     for (std::uint64_t i = 0; i < entries.Count(); ++i) {
         const auto* entry = entries[i];
         const auto id = CRefAt<std::uint32_t>(entry, 0x8CU);
@@ -1014,6 +978,7 @@ void ResetAllyInteractState(LocalPlayerContext& ctx) {
         ResetSActBtnHistoryLocked(ctx);
         ctx.interact.pushed_count = 0;
         ctx.interact.frame_input = {};
+        g_wedge_scores[ctx.identity.slot_id].clear();
     }
     ctx.interact.used_gm063_intro = false;
     ctx.interact.prev_wedge_beetle = false;
@@ -1021,6 +986,7 @@ void ResetAllyInteractState(LocalPlayerContext& ctx) {
 
 void OnSActBtnUnregister(void* passiveObj) {
     if (!passiveObj) return;
+    const void* owner = CRefAt<const void*>(passiveObj, 0x08U);
     g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
         {
             std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
@@ -1029,10 +995,9 @@ void OnSActBtnUnregister(void* passiveObj) {
             auto* end = std::remove_if(ctx.interact.pushed_cands, ctx.interact.pushed_cands + ctx.interact.pushed_count,
                                        [id](const PushedCand& c) { return c.entryId == id; });
             ctx.interact.pushed_count = static_cast<std::size_t>(end - ctx.interact.pushed_cands);
+            g_wedge_scores[ctx.identity.slot_id].erase(owner);
         }
 
-        // The owner serves as an opaque quota key during unregister.
-        const void* owner = CRefAt<const void*>(passiveObj, 0x08U);
         std::lock_guard<std::mutex> lock(ctx.interact.quota_mutex);
         ctx.interact.gm_quotas.erase(owner);
         ctx.interact.carve_quotas.erase(owner);
@@ -1116,7 +1081,7 @@ void RunAllySActBtnMove(LocalPlayerContext& ctx, void* sActBtn, FnVoidPtr_t orig
     }
 
     const auto tracked = SnapshotTrackedOwners(ctx);
-    const auto aim = ReadInteractAim(ally, frameInput);
+    const auto aim = ReadInteractAim(ally);
     auto candidates = CollectSceneCandidates(sActBtn, rawCands, rawCount, policy, aim, tracked, ally);
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                     [&ctx](const SceneCandidate& c) { return !HasAllyQuota(ctx, c); }),
@@ -1171,10 +1136,17 @@ bool HandleAllyUGm000OnMessage(void* gm, void* msg) {
     if (!gm || !msg) return false;
     const std::uint32_t msgId = GetUnitMsgId(msg);
     auto* sender = FindInteractionSender(msg, msgId);
-    if (!sender) return false;
+    if (!sender) {
+        if (msgId == 0x0DU && !IsCurrentContextViewFocus()) return true;
+        return false;
+    }
     auto& ctx = *sender;
-    if (msgId == 0x0DU || msgId == 0x0FU || msgId == 0x46U) {
-        // 0x0D = hover HUD, 0x0F = gather/pickup START, 0x46 = CANCEL (0x141CF31C0 clears gm+0xE14 bit 4 unconditionally!)
+    if (msgId == 0x0DU) {
+        // 0x0D = hover HUD; pass through only when the sender Ally is the viewed player.
+        return !(sender == g_focus.GetViewFocusContext() && CurrentAllyContext() == sender);
+    }
+    if (msgId == 0x0FU || msgId == 0x46U) {
+        // 0x0F = gather/pickup START, 0x46 = CANCEL (0x141CF31C0 clears gm+0xE14 bit 4 unconditionally!)
         return true;
     }
 
@@ -1191,13 +1163,52 @@ bool HandleAllyUGm000OnMessage(void* gm, void* msg) {
     return false;
 }
 
+bool HandleAllyWedgeBeetleOnMessage(void* beetle, void* msg, FnUnitOnMessage_t origOnMessage) {
+    const auto msgId = GetUnitMsgId(msg);
+    if (msgId == 0x2EU) {
+        auto* ctx = FindInteractionSender(msg, msgId);
+        if (!ctx) {
+            void* host = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
+            return IsUnitLive(host) && (CRefAt<std::uint32_t>(host, kOffUPlayerSpecialFlags1) & 8U) == 0U;
+        }
+        void* ally = ctx->identity.player.load(std::memory_order_acquire);
+        if (!IsUnitLive(ally) || (CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags1) & 8U) == 0U) return true;
+
+        auto& score = RefAt<std::int32_t>(beetle, kOffUAnimal036Score);
+        const auto hostScore = score;
+        SimContextScope execScope(ctx);
+        origOnMessage(beetle, msg);
+        const auto allyScore = std::exchange(score, hostScore);
+        std::lock_guard<std::mutex> lock(ctx->interact.push_mutex);
+        g_wedge_scores[ctx->identity.slot_id][beetle] = allyScore;
+        return true;
+    }
+    if (msgId != 0U) return false;
+    auto* ctx = CurrentAllyContext();
+    if (!ctx) return false;
+
+    std::lock_guard<std::mutex> lock(ctx->interact.push_mutex);
+    const auto& scores = g_wedge_scores[ctx->identity.slot_id];
+    const auto it = scores.find(beetle);
+    if (it == scores.end()) return false;
+    RefAt<std::int32_t>(msg, 0x30U) = 100 - it->second;
+    return true;
+}
+
 bool HandleAllyGimmickOnMessage(void* gm, void* msg) {
     if (!gm || !msg) return false;
     const std::uint32_t msgId = GetUnitMsgId(msg);
     auto* sender = FindInteractionSender(msg, msgId);
-    if (!sender) return false;
+    if (!sender) {
+        if (msgId == 0x0DU && !IsCurrentContextViewFocus()) return true;
+        return false;
+    }
     auto& ctx = *sender;
-    if (msgId == 0x0DU || msgId == 0x0FU || msgId == 0x46U) {
+    if (msgId == 0x0DU) {
+        // 0x0D = hover HUD; pass through only when the sender Ally is the viewed player.
+        return !(sender == g_focus.GetViewFocusContext() && CurrentAllyContext() == sender);
+    }
+    if (msgId == 0x0FU || msgId == 0x46U) {
         return true;
     }
 
@@ -1211,7 +1222,7 @@ bool HandleAllyGimmickOnMessage(void* gm, void* msg) {
 
     if (msgId == 0x2EU) {
         const auto specialType = CRefAt<std::uint32_t>(gm, kOffUGimmickSpecialType);
-        if (IsUnitUGm000(gm) || (IsUnitUGm063(gm) && specialType == 0xA8U) || specialType == 0x24U) {
+        if (IsUnitUGm000(gm) || (IsUnitUGm063(gm) && specialType == 0xA8U) || IsUnitWedgeBeetle(gm)) {
             CheckAllyPassiveObjectSafe(ctx, static_cast<const std::uint8_t*>(gm) + kOffUGimmickPassiveObj);
         }
         return true;
@@ -1246,10 +1257,17 @@ bool HandleAllyLifeRideRequest(void* enemy, void* player) {
 bool HandleAllyCancelSlot1(void* btnMsg) {
     if (!btnMsg || !g_base) return false;
     void* ally = CRefAt<void*>(btnMsg, kOffCBtnMsgPlayerPtr);
-    if (!g_players.FindAllyByPlayer(ally)) return false;
+    auto* slot = g_players.FindAllyByPlayer(ally);
+    if (!slot) return false;
 
-    // Replicate cButtonMessage::cancelSlot1 (0x14179F400) for ally WITHOUT calling 0x141AD94B0(sMhGUI::Instance).
+    // Replicate cButtonMessage::cancelSlot1 (0x14179F400) for ally WITHOUT calling 0x141AD94B0(sMhGUI::Instance)
+    // unless this Ally currently owns the view focus.
     if (CRefAt<std::int32_t>(btnMsg, kOffCBtnMsgSlot1State) == 2) {
+        if (slot == g_focus.GetViewFocusContext()) {
+            if (void* sGui = ReadGlobalPtr(g_base, kRvaGlobalSMhGui)) {
+                EngineFn<FnVoidPtr_t>(g_base, kRvaHookSMhGuiHidePopIcon)(sGui);
+            }
+        }
         void* owner = CRefAt<void*>(btnMsg, kOffCBtnMsgOwnerSlot1);
         if (owner && IsUnitLive(owner)) {
             void** ownerVft = CRefAt<void**>(owner, 0U);
