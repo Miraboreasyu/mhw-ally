@@ -1,0 +1,10 @@
+build/
+tests/__pycache__/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.dll
+*.pyc
+*.log

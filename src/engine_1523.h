@@ -1,0 +1,926 @@
+#pragma once
+
+// ============================================================================
+//  Verified MHW:I 15.23 (ImageBase = 0x140000000) RVAs, Offsets & Typedefs
+// ============================================================================
+
+#include <cstddef>
+#include <cstdint>
+
+namespace mhw_ally {
+
+// Globals
+constexpr std::uintptr_t kRvaGlobalSEnemy            = 0x500CF40U; // sEnemy* (+0x38 uAiEm*[0x80])
+constexpr std::uintptr_t kRvaGlobalSEventDemo        = 0x500DE70U; // sEventDemo* (+0x58 state >= 2 = cutscene/departure)
+constexpr std::uintptr_t kRvaGlobalSCampList         = 0x500DF10U; // sCampList* (+0x38 camp entry[16], stride 0x18)
+constexpr std::uintptr_t kRvaGlobalSOtomo            = 0x500EC40U; // sOtomo* (Palico/Tailraider Wide-Range fan-out)
+constexpr std::uintptr_t kRvaGlobalSPlayer           = 0x500ECA0U; // sPlayer*
+constexpr std::uintptr_t kRvaGlobalSQuest            = 0x500ED30U; // sQuest* (+0x7C mIconId)
+constexpr std::uintptr_t kRvaGlobalSUserData         = 0x5013950U; // sUserData*
+constexpr std::uintptr_t kRvaGlobalSMhUnit           = 0x51238C8U; // sMhUnit*
+constexpr std::uintptr_t kRvaGlobalSActBtn           = 0x500CDA0U; // sActBtn* (+0x08 mCS, +0x40 entry array stride 0xA0, +0x3A9C0 live count, max 0x5DC)
+constexpr std::uintptr_t kRvaGlobalSMhArea           = 0x51C42B8U; // sMhArea*
+constexpr std::uintptr_t kRvaGlobalSMhRender         = 0x51C4368U; // sMhRender* (filter draw list)
+constexpr std::uintptr_t kRvaGlobalSMhCamera         = 0x51C4400U; // sMhCamera* (+0x58 active cam, +0x150 pos, +0x170 target)
+constexpr std::uintptr_t kRvaGlobalSMhPad            = 0x51C4558U; // sMhPad* (read-only menu-exit edge bits +0xE68/+0xE88)
+constexpr std::uintptr_t kRvaGlobalSMhGui            = 0x51C4640U; // sMhGUI* (GUI open/input block flags)
+constexpr std::uintptr_t kRvaGlobalSCollision        = 0x51C4C50U; // sCollision* (3D terrain & target aim raycast)
+constexpr std::uintptr_t kRvaGlobalSDlcMgr           = 0x4CD2AC0U; // DLC flags manager (Iceborne check)
+constexpr std::uintptr_t kRvaGlobalPlParam           = 0x5011F58U; // cPlayerParam* (+0x31C Fatalis maxHp, +0x334 base stam, +0x670 mount stam, +0x2714/+0x2760 stun, +0x44EC auto-sheathe, +0x6680..6690 0x11B cone)
+constexpr std::uintptr_t kRvaGlobalItemHealParam     = 0x5011F68U; // cItemParam* (Wide-Range/item params)
+constexpr std::uintptr_t kRvaGlobalRItemMake         = 0x5012008U; // rItemMake GenericListResource* (count at +0xB8)
+constexpr std::uintptr_t kRvaPtrAttackParamPlDtiName = 0x4C99328U; // const char* "cAttackParamPl"
+constexpr std::uintptr_t kRvaPtrUGm063DtiName                 = 0x4F8C5F0U; // const char* "uGm063"
+constexpr std::uintptr_t kRvaPtrUHumanClawDtiName              = 0x4F17A88U; // const char* "uHumanClaw"
+constexpr std::uintptr_t kRvaPtrUShellClawConstShotDtiName     = 0x502EB60U; // const char* "uShellClawConstShot"
+constexpr std::uintptr_t kRvaPtrUShellClawConstShotWp04DtiName = 0x502EB98U; // const char* "uShellClawConstShotWp04"
+constexpr std::uintptr_t kRvaVftMsgFastTravel48      = 0x30BBCF8U; // PTR_FUN_1430bbcf8 (msg 0x48 Camp Wingdrake / Farcaster fast-travel)
+constexpr std::uintptr_t kRvaVftMsgCombatState16     = 0x3408658U; // PTR_FUN_143408658 (msg 0x16 cTargetedEmInfo)
+constexpr std::uintptr_t kRvaDataMountActFlags       = 0x3EF3250U; // in-image uint32_t[3] mount action flags
+constexpr std::uintptr_t kRvaDataGestureActFlags     = 0x3EF3288U; // in-image uint32_t[0x11] gesture transition upper-body action flags (0x141932C80)
+constexpr std::uintptr_t kRvaDataSprintCancelActFlags = 0x32564D8U; // in-image uint64_t PlMaster::preMove L475 action-flag mask
+constexpr std::uintptr_t kRvaDataBowgunAmmoTable     = 0x33D8340U; // in-image uint32_t[0x29] ammo index -> itemId
+constexpr std::uintptr_t kRvaVftPlBaseActCbFn        = 0x322B9E8U; // _Func_impl vft for PlBase::init action callbacks (0x62A8..0x6958)
+constexpr std::uintptr_t kRvaVftPlMasterTransFilterFn = 0x322BF68U; // _Func_impl vft for PlMaster::transFilter (0x141196260) on ctrl+0xC68
+constexpr std::uintptr_t kRvaVftActBtnMsg2           = 0x322C010U; // PTR_FUN_14322c010 (msgType 2: pickup/gather/carve)
+constexpr std::uintptr_t kRvaVftActBtnMsg3           = 0x324F4E0U; // PTR_FUN_14324f4e0 (msgType 3: camp wingdrake / wedge beetle)
+constexpr std::uintptr_t kRvaVftActBtnMsg5           = 0x324F500U; // PTR_FUN_14324f500 (msgType 5: wingdrake)
+constexpr std::uintptr_t kRvaVftActBtnMsgCancel      = 0x336DAE0U; // PTR_FUN_14336dae0 (cancel msg 0x46 sent by cButtonMessage::cancelSlot1)
+constexpr std::uintptr_t kRvaVftUGm063               = 0x32049E0U; // uGm063::vft (camp transport wingdrake)
+constexpr std::uintptr_t kRvaVftUGm063_200           = 0x3204CD0U; // uGm063_200::vft (intro camp wingdrake, e.g. st417)
+constexpr std::uintptr_t kRvaVftUEmDetachParts       = 0x343F6F0U; // uEmDetachParts::vft (severed tail unit)
+constexpr std::uintptr_t kRvaDtiCollNodeEm           = 0x4C9A0A0U; // &cCollNodeEm::DTI::Instance (monster collision node)
+constexpr std::uintptr_t kRvaDtiUGm063_200           = 0x4F8C5B0U; // &uGm063_200::DTI::Instance (parent = uGm063)
+constexpr std::uintptr_t kRvaDtiUGm063               = 0x4F8C5E8U; // &uGm063::DTI::Instance (+0x08 -> "uGm063")
+constexpr std::uintptr_t kRvaDtiPlMaster             = 0x4F9F158U; // &cHumanControllerPlMaster::DTI::Instance (for MtDefaultAllocator::Free)
+constexpr std::uintptr_t kRvaDtiUEmDetachParts       = 0x5021F50U; // &uEmDetachParts::DTI::Instance (+0x08 -> "uEmDetachParts")
+constexpr std::uintptr_t kRvaDtiUGm000               = 0x5028B40U; // &uGm000::DTI::Instance (verified at 0x141CF1205)
+constexpr std::uintptr_t kRvaDtiUMhCamera            = 0x502CCC0U; // &uMhCamera::DTI::Instance
+constexpr std::uintptr_t kRvaPtrUMhCameraDtiName     = 0x502CCC8U; // PTR_s_uMhCamera ("uMhCamera")
+constexpr std::uintptr_t kRvaFloatOobFallSpeed       = 0x2F20168U; // float OOB vertical fall threshold
+constexpr std::uintptr_t kRvaFloatOobWaitSec         = 0x2FC79E8U; // float OOB fall grace seconds
+constexpr std::uintptr_t kRvaFloatOobMinY            = 0x31F8050U; // float OOB min Y coordinate
+constexpr std::uintptr_t kRvaFloatOobStepScale       = 0x2F127C4U; // float OOB fallback vector scale
+constexpr std::uintptr_t kRvaFloatOobFallbackX       = 0x3FDE870U; // float[3] OOB fallback offset
+constexpr std::uintptr_t kRvaFloatOobZeroCheckX      = 0x503C430U; // float[3] OOB zero sentinel
+
+// Engine call targets (158 total — all verified exact function starts in mhw.db & text_1523.bin)
+constexpr std::uintptr_t kRvaFnSPlayerAllocSlot          = 0x1B454F0U; // bool(sPlayer*, u64 id, u64 unk80, int memberIdx)
+constexpr std::uintptr_t kRvaFnSPlayerGetAvailableIdx    = 0x1B417C0U; // u64(sPlayer*, int memberIdx, u32 session) (-1 if free)
+constexpr std::uintptr_t kRvaFnSPlayerSubmitTickets      = 0x1B485B0U; // void(sPlayer*, u64 id, void* createInfo, int* outMask, void* unk)
+constexpr std::uintptr_t kRvaFnSPlayerTicketsReady       = 0x1B42E40U; // bool(sPlayer*, u64 id)
+constexpr std::uintptr_t kRvaFnSPlayerGetSlotCreateInfo  = 0x1B42300U; // void*(sPlayer*, u64 id)
+constexpr std::uintptr_t kRvaFnSPlayerRegisterPlayer     = 0x1B45930U; // u64(sPlayer*, void* pl, u64 id)
+constexpr std::uintptr_t kRvaFnSPlayerRemoveSlot         = 0x1B48C20U; // void(sPlayer*, u64 id)
+constexpr std::uintptr_t kRvaFnSPlayerRebuildGlobalList  = 0x1B48D60U; // void(sPlayer*)
+constexpr std::uintptr_t kRvaFnSPlayerSetPosRot          = 0x1C03AA0U; // void(void* pl, const float pos[3], const float quat[4])
+constexpr std::uintptr_t kRvaFnSQuestStatTail            = 0x1B6DF30U; // void(void* sQuest) (tail helper for sQuest::inc*)
+
+constexpr std::uintptr_t kRvaFnUPlayerAlloc              = 0x2032F20U; // void*(size_t size, u32 align)
+constexpr std::uintptr_t kRvaFnUPlayerCtor               = 0x2031B40U; // void*(void* mem)
+constexpr std::uintptr_t kRvaFnUPlayerWriteBackCreateInf = 0x2044960U; // void(void* pl, void* createInfo)
+constexpr std::uintptr_t kRvaFnUPlayerPostCreateSetup    = 0x2041700U; // void(void* pl, u32 p2, bool p3)
+
+constexpr std::uintptr_t kRvaFnSMhUnitAddBottom          = 0x2219070U; // void(sMhUnit*, int line, void* unit, u32 flags, u8 p5)
+constexpr std::uintptr_t kRvaFnSMhUnitKill               = 0x2219370U; // bool(sMhUnit*, void* unit)
+constexpr std::uintptr_t kRvaFnSMhRenderRemoveFilter     = 0x2279650U; // void(void* sRender, void* uFilter) (idempotent)
+
+constexpr std::uintptr_t kRvaFnPlMasterAlloc             = 0x11933B0U; // void*(size_t size, u32 align)
+constexpr std::uintptr_t kRvaFnPlMasterCtor              = 0x11927A0U; // void*(void* mem)
+constexpr std::uintptr_t kRvaFnPlMasterSetPlayer         = 0x1189220U; // void(void* ctrl, void* pl)
+constexpr std::uintptr_t kRvaFnPlBaseInit                = 0x11905A0U; // void(void* ctrl) (cHumanControllerPl::init)
+constexpr std::uintptr_t kRvaFnPlMasterUpdateTimers      = 0x1190B90U; // void(void* ctrl)
+constexpr std::uintptr_t kRvaFnPlMasterPostCmd           = 0x118E350U; // void(void* ctrl)
+constexpr std::uintptr_t kRvaFnPlMasterToggleSprint      = 0x11A9920U; // void(void* ctrl) (L3 toggle sprint -> cmd 0x87)
+constexpr std::uintptr_t kRvaFnPlMasterToggleAim         = 0x11A9580U; // void(void* ctrl) (toggle slinger aim -> cmd 0x83)
+constexpr std::uintptr_t kRvaFnPlMasterDashTurn          = 0x11A8750U; // void(void* ctrl) (dash/turn timer -> flag 0xBE)
+constexpr std::uintptr_t kRvaFnPlMasterBasePostMove      = 0x118DBB0U; // void(void* ctrl) (cmd queue + weapon combos)
+constexpr std::uintptr_t kRvaFnPlMasterBaseEndFrame      = 0x118D4E0U; // void(void* ctrl) (uHuman::setSpecialFlag(pl, 0xcb))
+constexpr std::uintptr_t kRvaFnPlBaseOnActionStart       = 0x118F5A0U; // void(void* ctrl, const int32_t* action)
+constexpr std::uintptr_t kRvaFnPlBaseOnActionEnd         = 0x118C2F0U; // void(void* ctrl)
+constexpr std::uintptr_t kRvaFnCmdCtrlUpdate             = 0x1230BB0U; // void(void* cmdCtrl)
+constexpr std::uintptr_t kRvaFnCmdQueryMark              = 0x122FD50U; // u8(void* cmdCtrl, u32 cmdId) (marks mCmds[7/9])
+constexpr std::uintptr_t kRvaFnCmdQueryPeek              = 0x122FD90U; // u8(void* cmdCtrl, u32 cmdId) (read-only)
+constexpr std::uintptr_t kRvaFnCmdIsBufferable           = 0x1230100U; // bool(void* cmdCtrl, u32 cmdId)
+constexpr std::uintptr_t kRvaFnCmdSet83                  = 0x12301F0U; // void(void* cmdCtrl) (mCmds[0].mBit[4] |= 0x08)
+constexpr std::uintptr_t kRvaFnCmdSet87                  = 0x1230210U; // void(void* cmdCtrl) (mCmds[0].mBit[4] |= 0x80)
+constexpr std::uintptr_t kRvaFnActionCtrlDoAction        = 0x0269CE0U; // bool(cActionController*, ActionInfo*)
+constexpr std::uintptr_t kRvaFnTransitionSyncCurrent     = 0x026BD00U; // void(void* transCtrl, void* actCtrl)
+constexpr std::uintptr_t kRvaFnGetCurrentActionId        = 0x1BFF740U; // int32_t(void* pl, u32 layer)
+constexpr std::uintptr_t kRvaFnGetCurrentActionSet       = 0x1BFF760U; // int32_t(void* pl, u32 layer)
+constexpr std::uintptr_t kRvaFnUPlayerGetMotionCommon    = 0x1F62070U; // void*(void* pl)
+constexpr std::uintptr_t kRvaFnUPlayerGetMotionInput2    = 0x1F620A0U; // void*(void* pl)
+constexpr std::uintptr_t kRvaFnUPlayerGetWeaponType      = 0x1F627F0U; // int32_t(void* pl)
+constexpr std::uintptr_t kRvaFnUPlayerGetActionCat       = 0x1F61F50U; // int32_t(void* pl, u32 layer)
+constexpr std::uintptr_t kRvaFnUPlayerGetActionCat2      = 0x1F61FB0U; // int32_t(void* pl, u32 layer)
+constexpr std::uintptr_t kRvaFnUPlayerIsAimBlocked       = 0x1F632F0U; // u8(void* pl)
+constexpr std::uintptr_t kRvaFnUPlayerIsAimSpecial24     = 0x1F5AE10U; // u8(void* pl, u32 p2)
+constexpr std::uintptr_t kRvaFnUPlayerIsDead             = 0x1F631C0U; // u8(void* pl)
+constexpr std::uintptr_t kRvaFnUPlayerSetHp              = 0x1F72AB0U; // void(void* pl, float hp)
+constexpr std::uintptr_t kRvaFnUPlayerIsRiding           = 0x2039040U; // u8(void* pl)
+constexpr std::uintptr_t kRvaFnDlcHasFlag                = 0x05DC320U; // u8(void* dlcMgr, u32 flag)
+constexpr std::uintptr_t kRvaFnSUserDataGetSave          = 0x1B8DBB0U; // void*(void* sUserData)
+constexpr std::uintptr_t kRvaFnItemGetPouchCount         = 0x1896DF0U; // int32_t(u32 itemId, u32 mode)
+constexpr std::uintptr_t kRvaFnItemIsInfinite            = 0x1897FE0U; // u8(u32 itemId)
+constexpr std::uintptr_t kRvaFnPlMasterInitMashGacha     = 0x122E140U; // void(void* mashCtrlAt4B30)
+constexpr std::uintptr_t kRvaFnUPlayerUpdateMaxHp        = 0x1F79CD0U; // void(void* pl)
+constexpr std::uintptr_t kRvaFnWeaponGaugeUpdate         = 0x0AE7170U; // void(void* gaugeAtEEB8, float dt)
+constexpr std::uintptr_t kRvaFnSlingerUpdateCap          = 0x1323CA0U; // void(void* cSlingerAmmoHolder)
+constexpr std::uintptr_t kRvaFnStatusMgrSyncPrev         = 0x11CB000U; // void(void* mHumStatusManager)
+constexpr std::uintptr_t kRvaFnStatusMgrTickProlonger    = 0x11CB010U; // void(void* mHumStatusManager)
+constexpr std::uintptr_t kRvaFnStatusMgrClearAilments    = 0x11BF3D0U; // void(void* mHumStatusManager, u8 flag)
+constexpr std::uintptr_t kRvaFnStatusMgrClearBlight      = 0x11BFF80U; // void(void* mHumStatusManager)
+constexpr std::uintptr_t kRvaFnStatusMgrClearDebuff      = 0x11BFD50U; // void(void* mHumStatusManager, u8 flag)
+constexpr std::uintptr_t kRvaFnDmgCheckReset             = 0x12179F0U; // void(void* cpHmDamageCheck)
+constexpr std::uintptr_t kRvaFnBowgunUpdateMagazine      = 0x214E1E0U; // void(void* uWpBowgun)
+constexpr std::uintptr_t kRvaFnPlMasterVftPreMove        = 0x11A2860U; // cHumanControllerPlMaster preMove slot (vft[6])
+constexpr std::uintptr_t kRvaFnPlMasterVftPostMove       = 0x119A390U; // cHumanControllerPlMaster postMove slot (vft[8])
+constexpr std::uintptr_t kRvaFnPlMasterVftEndFrame       = 0x1196A80U; // cHumanControllerPlMaster endFrame slot (vft[9])
+constexpr std::uintptr_t kRvaFnPlMasterVftOnActionStart  = 0x11959A0U; // cHumanControllerPlMaster onActionStart slot (vft[10])
+constexpr std::uintptr_t kRvaFnPlMasterVftOnActionEnd    = 0x1195F40U; // cHumanControllerPlMaster onActionEnd slot (vft[11])
+
+constexpr std::uintptr_t kRvaFnCollNodeGetAttackParam    = 0x0F8F6A0U; // void*(void* cNode)
+constexpr std::uintptr_t kRvaFnCollCreateNodeFromIdx     = 0x12DE0F0U; // void(void* cpObjColl, u32 grp, u32 idx, u8 en, u8 p5)
+constexpr std::uintptr_t kRvaFnUHumanIsCrouchHurtbox     = 0x1F5B000U; // u8(void* pl, int32_t layer)
+constexpr std::uintptr_t kRvaFnUHumanSetSpecialFlag      = 0x1F604B0U; // void(void* pl, u32 flagId) (bit 0 = local PlMaster sim!)
+constexpr std::uintptr_t kRvaFnSlingerSetAmmo            = 0x1322F20U; // void(cSlingerAmmoHolder*, u32 ammoId, u32 count, u8 uiFlag)
+constexpr std::uintptr_t kRvaFnSlingerClearAmmo          = 0x1323200U; // void(cSlingerAmmoHolder*)
+constexpr std::uintptr_t kRvaFnUEnemyIsDead              = 0x1CB94F0U; // bool(void* enemy)
+constexpr std::uintptr_t kRvaFnUEnemyWasCreatedByMe      = 0x1CBB480U; // bool(void* enemy)
+constexpr std::uintptr_t kRvaFnUPlayerTriggerHitstop     = 0x1F75530U; // void(void* pl, const void* hitstopParam)
+
+constexpr std::uintptr_t kRvaFnPlMasterGetActiveMantle   = 0x118F7D0U; // int32_t(void* ctrl)
+constexpr std::uintptr_t kRvaFnPlMasterRemoveMantle      = 0x118F3D0U; // void(void* ctrl, int32_t mantleId)
+constexpr std::uintptr_t kRvaFnAssassinListClear         = 0x19A0400U; // void(void* listAt58E0)
+constexpr std::uintptr_t kRvaFnAssassinListPopulate      = 0x19A0510U; // void(void* listAt58E0, void* pl)
+constexpr std::uintptr_t kRvaFnPlMasterSlingerPouchSync  = 0x11A8980U; // void(void* ctrl)
+constexpr std::uintptr_t kRvaFnPlMasterCheckFlag11B      = 0x1198470U; // u8(void* ctrl)
+constexpr std::uintptr_t kRvaFnUPlayerIsMounted          = 0x1F5AE50U; // u8(void* pl, u32 p2)
+constexpr std::uintptr_t kRvaFnUPlayerIsStunned1         = 0x1F5ADD0U; // u8(void* pl, u32 p2)
+constexpr std::uintptr_t kRvaFnUPlayerIsStunned2         = 0x1F5AF10U; // u8(void* pl, u32 p2)
+constexpr std::uintptr_t kRvaFnUPlayerIsBoundOrMounted   = 0x1F5ACB0U; // u8(void* pl, u32 p2)
+constexpr std::uintptr_t kRvaFnUPlayerCanAutoSheathe     = 0x20394D0U; // u8(void* pl)
+constexpr std::uintptr_t kRvaFnUPlayerHeal               = 0x1F628C0U; // u8(void* pl, float amount, u8 ceilFlag)
+constexpr std::uintptr_t kRvaFnMountEmGetState           = 0x1CB67C0U; // int32_t(void* enemy, u32 partIdx)
+constexpr std::uintptr_t kRvaFnMountEmGetType            = 0x1CB6400U; // u32(void* enemy)
+constexpr std::uintptr_t kRvaFnGetCurrentActionFlags     = 0x1BFF6F0U; // void*(void* unit, u32 layer)
+constexpr std::uintptr_t kRvaFnCheckActionFlagInList     = 0x161A130U; // u8(void* actFlags, const void* list, u32 count)
+constexpr std::uintptr_t kRvaFnStatusMgrMountStamMult    = 0x11C2950U; // float(void* statusMgr)
+constexpr std::uintptr_t kRvaFnStatusMgrSlingerCapBonus  = 0x11C2670U; // u8(void* statusMgr, u32 slingerId) (Slinger Capacity skill bonus)
+constexpr std::uintptr_t kRvaFnStaminaDecrease           = 0x12FDF30U; // void(void* stamMgr, float amount)
+constexpr std::uintptr_t kRvaFnCmdIsAllowedA             = 0x1230000U; // u8(void* cmdCtrl, u32 cmdId)
+constexpr std::uintptr_t kRvaFnCmdApplyBuffered1         = 0x1230990U; // void(void* cmdCtrl, int32_t cmdId, int32_t off)
+constexpr std::uintptr_t kRvaFnCmdApplyBuffered2         = 0x12308D0U; // void(void* cmdCtrl, int32_t cmdId, int32_t off)
+constexpr std::uintptr_t kRvaFnCmdUpdateButtonCmd        = 0x1233110U; // void(void* cmdCtrl, u32 cmdId, u32 btnIdx, float holdCapSec, u8 p5)
+constexpr std::uintptr_t kRvaFnDmgCheckReduceStun        = 0x121C880U; // void(void* dmgCheck, float amount)
+constexpr std::uintptr_t kRvaFnDmgCheckOobTrigger        = 0x121E130U; // void(void* dmgCheck)
+constexpr std::uintptr_t kRvaFnUserDataGetPouchSize      = 0x1355A80U; // u32(void* save, int32_t pouchType)
+constexpr std::uintptr_t kRvaFnUserDataGetPouchSlot      = 0x13558E0U; // void*(void* save, int32_t pouchType, u32 idx)
+
+constexpr std::uintptr_t kRvaFnTransPopEmMatch           = 0x0EF4E40U; // u8(void* transObj, const void* actBtnMsg5)
+constexpr std::uintptr_t kRvaFnTransPopPickupMatch       = 0x0EF55B0U; // u8(void* transObj, const void* actBtnMsg2)
+constexpr std::uintptr_t kRvaFnStamMgrGetRuntimeMax      = 0x0F246E0U; // float(void* stamMgr) (returns stamMgr+0x74)
+constexpr std::uintptr_t kRvaFnPlMasterTransFilter       = 0x1196260U; // PlMaster transition filter callback (Snowman/Mud/Web + cmd 0x83 gates)
+constexpr std::uintptr_t kRvaFnPadButtonUpdate           = 0x11EDC90U; // void(void* padBtn, float deltaSec)
+constexpr std::uintptr_t kRvaFnStamMgrGetCap             = 0x12FDAF0U; // float(void* stamMgr) (Fatalis/base max stamina cap)
+constexpr std::uintptr_t kRvaFnStamMgrResetHunger        = 0x12FDDF0U; // void(void* stamMgr, float ratio, u8 force)
+constexpr std::uintptr_t kRvaFnStamMgrSetStamina         = 0x12FDE10U; // void(void* stamMgr, float stamina)
+constexpr std::uintptr_t kRvaFnStamMgrSetMaxStamina      = 0x12FDE30U; // void(void* stamMgr, float maxStam)
+constexpr std::uintptr_t kRvaFnHitInfoGetAugHitKind      = 0x13A2BF0U; // u32(const void* cObjHitInfo) (1/2 = weapon/shell eligible for Health Augment)
+constexpr std::uintptr_t kRvaFnLifeRideGetRider          = 0x1680200U; // void*(void* lifeRideMgr) (current live rider uPlayer*)
+constexpr std::uintptr_t kRvaFnLifeRideAttach            = 0x16B2C40U; // void(void* lifeRideMgr, void* pl) (local Wingdrake hitch without packet)
+constexpr std::uintptr_t kRvaFnCanSprintCancel           = 0x1782460U; // u8(void* pl, void* cmdCtrl) (PlMaster::preMove L476 sprint-cancel check)
+constexpr std::uintptr_t kRvaFnCBtnMsgSet4               = 0x179F810U; // void(void* cBtnMsg, const void* actBtnMsg5) (slot 4 Wingdrake)
+constexpr std::uintptr_t kRvaFnCBtnMsgSet1               = 0x179F920U; // void(void* cBtnMsg, const void* actBtnMsg2) (slot 1 pickup/gather/carve)
+constexpr std::uintptr_t kRvaFnItemGetMaxStack           = 0x18974D0U; // int32_t(u32 itemId) (rItemData carry maxStack, 0 if invalid)
+constexpr std::uintptr_t kRvaFnUPlayerHasSkill           = 0x1922120U; // u8(void* pl, u32 skillId)
+constexpr std::uintptr_t kRvaFnUPlayerGetSkillParamI32   = 0x1922190U; // int32_t(void* pl, u32 skillId, u32 paramIdx, u8 p4)
+constexpr std::uintptr_t kRvaFnWideRangeCheckArea        = 0x19A3220U; // u8(int32_t areaA, int32_t areaB, u8 sameAreaReq)
+constexpr std::uintptr_t kRvaFnWideRangeCheckFlag        = 0x19A3290U; // u8(void* caster, void* target, u32 flagId)
+constexpr std::uintptr_t kRvaFnGetDefaultBaseHp          = 0x19A57A0U; // float() (100.0f base max HP)
+constexpr std::uintptr_t kRvaFnGetDefaultBaseStamina     = 0x19A57B0U; // float() (100.0f base max stamina)
+constexpr std::uintptr_t kRvaFnIsFlag11BMonster          = 0x19A5970U; // u8(u32 monsterId) (eligible for 0x11B check)
+constexpr std::uintptr_t kRvaFnWideRangeGetParam         = 0x19A7570U; // void(void* caster, u32 itemId, float* outRadius, float* outMult)
+constexpr std::uintptr_t kRvaFnSOtomoGetPalicoAt         = 0x1B32DC0U; // void*(void* sOtomo, u32 idx)
+constexpr std::uintptr_t kRvaFnSOtomoWideRangeTailraider = 0x1B39220U; // void(void* sOtomo, u32 itemId, const float* pos, float radius, float mult)
+constexpr std::uintptr_t kRvaFnSPlayerMarkSlotReset      = 0x1B40B40U; // void(void* sPlayer, void* pl) (sets sPlayer slot +0x3B8 = 1)
+constexpr std::uintptr_t kRvaFnSQuestIsPreservingStam    = 0x1B59C70U; // u8(void* sQuest)
+constexpr std::uintptr_t kRvaFnUAiEmHasInitParent        = 0x1BA5480U; // u8(void* uAiEm)
+constexpr std::uintptr_t kRvaFnUAiEmGetParent            = 0x1BAD520U; // void*(void* uAiEm)
+constexpr std::uintptr_t kRvaFnUAiEmGetParentId          = 0x1BAD590U; // u32(void* uAiEm)
+constexpr std::uintptr_t kRvaFnUAiEmIsLargeMonster       = 0x1BAE4E0U; // u8(void* uAiEm)
+constexpr std::uintptr_t kRvaFnSetCharMdlFlagBit         = 0x1BFF450U; // void(void* pl, u32 bit) (uCharacterModel +0x6158 bit & callback)
+constexpr std::uintptr_t kRvaFnMonsterGetId              = 0x1CB4FB0U; // int32_t(void* enemy)
+constexpr std::uintptr_t kRvaFnUPlayerConsumePouchItem   = 0x1F5A9C0U; // void(void* pl, u32 itemId, int32_t count) (deduct + Free Meal)
+constexpr std::uintptr_t kRvaFnUPlayerLoadSlingerMdl     = 0x1F57EC0U; // void(void* pl, const SlingerMdlArg* arg) (load 3D pod model/VFX & arm constraint)
+constexpr std::uintptr_t kRvaFnUPlayerHideSlingerArm     = 0x1F5B8F0U; // void(void* pl) (pl+0xE16E = 0)
+constexpr std::uintptr_t kRvaFnUPlayerShowSlingerArm     = 0x1F6F490U; // void(void* pl) (pl+0xE16E = 1)
+constexpr std::uintptr_t kRvaFnUPlayerSetBaseMaxHp       = 0x1F72570U; // void(void* pl, float baseMaxHp)
+constexpr std::uintptr_t kRvaFnUPlayerSetHpRatio         = 0x1F72AD0U; // void(void* pl, float ratio)
+constexpr std::uintptr_t kRvaFnUPlayerResetWpSubState    = 0x1F72E70U; // void(void* pl, u32 p2, u32 p3, u8 p4) (PlMaster::onChangeWeapon reset +0xECB0..ECB8)
+constexpr std::uintptr_t kRvaFnUPlayerUseHealingItem     = 0x1F75920U; // u8(void* pl, u32 itemId, int32_t casterIdx, float mult, u8* outWideEligible)
+constexpr std::uintptr_t kRvaFnUPlayerReseedCondRng      = 0x1F78CB0U; // void(void* pl) (re-seed cConditionRandom +0xAB10)
+constexpr std::uintptr_t kRvaFnUOtomoUseItem             = 0x200A500U; // void(void* palico, u32 itemId, float mult)
+constexpr std::uintptr_t kRvaFnUOtomoGetAreaId           = 0x200EE00U; // int32_t(void* palico)
+constexpr std::uintptr_t kRvaFnUOtomoGetOwner            = 0x200F0D0U; // void**(void* palico)
+constexpr std::uintptr_t kRvaFnUPlayerGetIndexInSession  = 0x2038C30U; // int32_t(void* pl, u32 sessionMask)
+constexpr std::uintptr_t kRvaFnUPlayerRefreshQuestMotion = 0x2039730U; // void(void* pl)
+constexpr std::uintptr_t kRvaFnUPlayerRefreshAreaFlags   = 0x2045E10U; // void(void* pl)
+constexpr std::uintptr_t kRvaFnMtDefaultAllocatorGet     = 0x216F3F0U; // void*(const void* dti)
+constexpr std::uintptr_t kRvaFnCUnitRefAssign            = 0x2229160U; // void(void* csMgr, void* unit, void* refSlot)
+constexpr std::uintptr_t kRvaFnCUnitRefGetMgr            = 0x2229230U; // void*()
+
+// v0.4.0 Engine call targets (P0.1/P0.2/P0.3/P0.4/P0.5/P1.2/P1.4/P2.1 — all verified in mhw.db & text_1523.bin)
+constexpr std::uintptr_t kRvaFnActionCtrlGetCurAction    = 0x026A420U; // void*(cActionController*)
+constexpr std::uintptr_t kRvaFnActionCtrlGetCurTime      = 0x026A490U; // float(cActionController*)
+constexpr std::uintptr_t kRvaFnSafiComputeSetSkillId     = 0x0B1BF70U; // u32(const cEquipWork*)
+constexpr std::uintptr_t kRvaFnKitchenGetDefBonus        = 0x0CD43F0U; // i32(const cPlKitchenEffect*)
+constexpr std::uintptr_t kRvaFnKitchenGetAtkBonus        = 0x0CD4410U; // i32(const cPlKitchenEffect*)
+constexpr std::uintptr_t kRvaFnKitchenGetElemResBonus    = 0x0CD4440U; // i32(const cPlKitchenEffect*)
+constexpr std::uintptr_t kRvaFnKitchenGetHpBonus         = 0x0CD4460U; // i32(const cPlKitchenEffect*)
+constexpr std::uintptr_t kRvaFnKitchenGetStamBonus       = 0x0CD4480U; // i32(const cPlKitchenEffect*)
+constexpr std::uintptr_t kRvaFnPlMasterGetMantleMaxTime  = 0x118F7F0U; // float(PlMaster*, i32 mantleId)
+constexpr std::uintptr_t kRvaFnCreateInfoCopyFrom        = 0x12576C0U; // void*(cPlayerCreateInfo* dst, const cPlayerCreateInfo* src)
+constexpr std::uintptr_t kRvaFnAimRaySetPrimary          = 0x1320760U; // void(void* aimRay, const void* rangeParam, u32 mode, u8 en)
+constexpr std::uintptr_t kRvaFnAimRaySetSecondary        = 0x1320780U; // void(void* aimRay, const void* rangeParam, u32 mode, u8 en)
+constexpr std::uintptr_t kRvaFnAimRaySetTargetHint       = 0x13207A0U; // u8(void* aimRay, const float* hitPos3, u8 isMonster)
+constexpr std::uintptr_t kRvaFnAimRayUpdate              = 0x1320960U; // void(void* aimRay, float dt)
+constexpr std::uintptr_t kRvaFnSlingerGetKind            = 0x13233F0U; // i32(cSlingerAmmoHolder*, u32 idx) (0x14/0x15/0x17 = net/rod/bbq)
+constexpr std::uintptr_t kRvaFnLayeredArmorGetEntry      = 0x1672160U; // const void*(u32 layeredId) (cLayeredArmorGroup*; +0x18[slot] -> +0x1E u16 modelId)
+constexpr std::uintptr_t kRvaFnMantleIsPlus              = 0x1672C20U; // u8(i32 mantleId)
+constexpr std::uintptr_t kRvaFnUPlayerIsClawAim          = 0x1782590U; // u8(uPlayer*)
+constexpr std::uintptr_t kRvaFnCBtnMsgSet2               = 0x179F870U; // void(cButtonMessage*, const void* actBtnMsg3) (slot 2 Camp Wingdrake / Wedge Beetle)
+constexpr std::uintptr_t kRvaFnCanBypassMsg3             = 0x17C5A60U; // u8(uPlayer*, const void* actBtnMsg3)
+constexpr std::uintptr_t kRvaFnItemMakeGetEntry          = 0x18973E0U; // const void*(u32 recipeIdx) (cItemMake*)
+constexpr std::uintptr_t kRvaFnItemMakeGetCount          = 0x1897400U; // u32()
+constexpr std::uintptr_t kRvaFnBowCoatingIdxToItemId     = 0x1980190U; // u32(i32 idx) (0..5 -> 0xAD..0xB4)
+constexpr std::uintptr_t kRvaFnBowCoatingItemIdToIdx     = 0x19801F0U; // i32(u32 itemId)
+constexpr std::uintptr_t kRvaFnCreateInfoCtor            = 0x199FA20U; // void*(cPlayerCreateInfo*)
+constexpr std::uintptr_t kRvaFnQuantizeAngle             = 0x19A0410U; // u32(float deg)
+constexpr std::uintptr_t kRvaFnDequantizeAngle           = 0x19A0450U; // float(u32 idx)
+constexpr std::uintptr_t kRvaFnSessionToCampSlot         = 0x19A3730U; // i32(i32 memberIdx)
+constexpr std::uintptr_t kRvaFnAreaGetCampSpawn          = 0x1AC0AF0U; // void*(sMhArea*, u32 campIdx) (sArea + 0xAA70 + idx * 0x110)
+constexpr std::uintptr_t kRvaFnSPlayerClearKitchenEffect = 0x1B415E0U; // void(sPlayer*, u64 steamId)
+constexpr std::uintptr_t kRvaFnSPlayerGetKitchenEffect   = 0x1B41F50U; // void*(sPlayer*, u64 steamId) (&slot->mKitchenEffect)
+constexpr std::uintptr_t kRvaFnSPlayerApplyKitchenEffect = 0x1B45350U; // void(sPlayer*, uPlayer*)
+constexpr std::uintptr_t kRvaFnUAiEmGetTarget            = 0x1BAE000U; // void*(uAiEm*) (current cUnit* target)
+constexpr std::uintptr_t kRvaFnUAiEmIsInCombat           = 0x1BAE5D0U; // u8(uAiEm*)
+constexpr std::uintptr_t kRvaFnUEnemyIsConditionActive   = 0x1CB9250U; // u8(uEnemy*, i32 condId)
+constexpr std::uintptr_t kRvaFnCampIsUnlocked            = 0x1D18820U; // u8(uCamp*) (*(i32*)(camp + 0xC2C) == 2)
+constexpr std::uintptr_t kRvaFnUPlayerGetBaseMaxHp       = 0x1F62060U; // float(uPlayer*) (*(float*)(pl + 0x7628))
+constexpr std::uintptr_t kRvaFnUPlayerIsRangedSlingerAim = 0x1F636E0U; // u8(uPlayer*)
+constexpr std::uintptr_t kRvaFnUPlayerGetAimMode         = 0x2036020U; // i32(uPlayer*)
+constexpr std::uintptr_t kRvaFnWeaponGetSharpnessLevel   = 0x2117110U; // u32(uWeaponMain*) (0=Red..6=Purple)
+constexpr std::uintptr_t kRvaFnWeaponGetSharpnessMax     = 0x2117380U; // i32(uWeaponMain*)
+constexpr std::uintptr_t kRvaFnBowIsCoatingAllowed       = 0x21441D0U; // u8(uWp11*, u32 idx)
+constexpr std::uintptr_t kRvaFnBowgunHasSpecialAmmo      = 0x214B8F0U; // u8(uWpGun*)
+constexpr std::uintptr_t kRvaFnBowgunIsAmmoSupported     = 0x214DF80U; // u8(uWpGun*, u32 idx)
+constexpr std::uintptr_t kRvaFnBowgunSetSpecialAmmo      = 0x214EC40U; // void(uWpGun*, u8 en)
+constexpr std::uintptr_t kRvaFnVecToYawRad               = 0x2178220U; // float(const float* vec3) (atan2f(x, z))
+constexpr std::uintptr_t kRvaFnUModelGetMotion           = 0x22361B0U; // void*(uModel*, u32 layer) (nAnimation::Motion*)
+
+// v0.4.1 Engine call targets (st504 Bugs 2/3/4 -- all verified exact starts in mhw.db & text_1523.bin)
+constexpr std::uintptr_t kRvaFnMotionInputGetKey         = 0x0268290U; // u8(void* motionInput, u32 key) (nTimelineParam::PlMotionInput::getKey)
+constexpr std::uintptr_t kRvaFnPlSkillCtrlRebuild        = 0x12F82B0U; // void(void* skillCtrl, const void* equipBuf0x2F4) (cpPlSkillController::buildSkills)
+constexpr std::uintptr_t kRvaFnSkillEquipSlotCtor        = 0x13A0120U; // void*(void* slot0x54) (POD ctor for 1 of 9 slots in 0x2F4 equipBuf; no dtor)
+constexpr std::uintptr_t kRvaFnGestureGetEntry           = 0x16B1FD0U; // const void*(u32 gestureId) (table id < 0x51; +0x28 int32_t transition result)
+constexpr std::uintptr_t kRvaFnUPlayerBuildSkillEquip    = 0x19A7450U; // void(const void* pl, void* outEquipBuf0x2F4) (extracts 9x0x54 slots from mCreateInfo)
+constexpr std::uintptr_t kRvaFnGetCurrentAction          = 0x1BFF720U; // const ActionInfoPod*(void* unit, u32 layer) (uCharacterModel::getCurrentAction)
+constexpr std::uintptr_t kRvaFnUPlayerGetMotionInput     = 0x1F62080U; // void*(void* pl) (layer 0 nTimelineParam::PlMotionInput*)
+constexpr std::uintptr_t kRvaFnUPlayerGetAimTargetPos    = 0x1F62510U; // const float*(const void* pl) (active aim target slot: 0x7D70..0x7DA0 or 0x7D40)
+constexpr std::uintptr_t kRvaFnSMhUnitGetGroup           = 0x221A960U; // void*(void* sUnit, u32 groupIdx) (group 0x22: +0x08 u32 count, +0x18 void** units)
+constexpr std::uintptr_t kRvaFnSMhUnitNewUnit            = 0x0A7E980U; // void*(void* sUnit, const void* dti)
+constexpr std::uintptr_t kRvaFnPlCamCtrlGetHubIdx        = 0x129F7C0U; // int8_t(void* camCtrl, uint8_t flag)
+constexpr std::uintptr_t kRvaFnPlCamCtrlMove             = 0x12A0530U; // void(void* camCtrl)
+constexpr std::uintptr_t kRvaFnPlCamCtrlInit             = 0x12A8A90U; // void(void* camCtrl, void* plMaster, void* uPlayer, void* uMhCam, void* cmdCtrl)
+constexpr std::uintptr_t kRvaFnCamInterpInitRes          = 0x136EBD0U; // void(void* camInterpAt1380)
+constexpr std::uintptr_t kRvaFnCamInterpUpdate           = 0x136ECF0U; // void(void* camInterpAt1380, uint8_t isInit)
+constexpr std::uintptr_t kRvaFnUPlayerAttachCamera       = 0x1F725A0U; // void(void* uPlayer, void* uMhCam)
+constexpr std::uintptr_t kRvaFnUMhCamApplyViewPreset     = 0x1FA0FE0U; // void(void* uMhCam, uint32_t presetIdx)
+
+// Hook sites (80 sites total: 69 Trampoline + 11 DirectReplace; 0 hooks on host input / sMhPad / sMhKeyboard)
+constexpr std::uintptr_t kRvaHookSPlayerTick             = 0x1B42FD0U; // void(sPlayer*)
+constexpr std::uintptr_t kRvaHookSPlayerGetMainPlayer    = 0x1B42010U; // void*(sPlayer*)
+constexpr std::uintptr_t kRvaHookSPlayerIsMainPlayer     = 0x1B42DA0U; // u8(sPlayer*, uPlayer*)
+constexpr std::uintptr_t kRvaHookSPlayerSetAreaSlot      = 0x1B463A0U; // void(sPlayer*, u64 steamId, int32_t areaVal)
+constexpr std::uintptr_t kRvaHookSPlayerRegStickShell    = 0x1B45600U; // void(sPlayer*, uShellBase*, u64, ...) (isolate ally stick-shells/Wyvernblast)
+constexpr std::uintptr_t kRvaHookSPlayerEndStickShell    = 0x1B45DF0U; // void(sPlayer*, uShellBase*, u8)
+constexpr std::uintptr_t kRvaHookSaveSetTutorialBit      = 0x1360DA0U; // void(cUserData*, u32 bit) (isolate host save bit during ally Wyvernblast)
+constexpr std::uintptr_t kRvaHookSaveUnlockGuildCardBit  = 0x1367B60U; // void(void* save, u32 bit)
+constexpr std::uintptr_t kRvaHookSaveRecordItemFound     = 0x1351920U; // void(void* save, u32 itemId)
+constexpr std::uintptr_t kRvaHookUShellSetBombDetonate   = 0x20F6B50U; // void(uShellPlSetBomb*, u32 explIdx, u64 hitKind, void* hitSrc)
+constexpr std::uintptr_t kRvaHookUShellBaseOnMessage     = 0x2080810U; // void(uShellBase*, void* msg)
+constexpr std::uintptr_t kRvaHookCUnitExecMovePhase2     = 0x2228F20U; // void(cUnit*) (Pass 2 lateMove dispatch)
+constexpr std::uintptr_t kRvaHookUPlayerInit             = 0x2037B50U; // void(uPlayer*)
+constexpr std::uintptr_t kRvaHookUPlayerMove             = 0x20397F0U; // void(uPlayer*) (Pass 1 move)
+constexpr std::uintptr_t kRvaHookUPlayerLateMove         = 0x20402D0U; // void(uPlayer*) (normal gameplay post-resetPerFrame hook)
+constexpr std::uintptr_t kRvaHookUPlayerOnMessage        = 0x2042140U; // void(uPlayer*, void* msg)
+constexpr std::uintptr_t kRvaHookUPlayerResetState       = 0x2045350U; // void(uPlayer*, u8 isInit)
+constexpr std::uintptr_t kRvaHookHitstopTrigger          = 0x2035720U; // void(uPlayer*, cObjHitInfo*, int mode)
+constexpr std::uintptr_t kRvaHookEmDamageAuth            = 0x02C48B0U; // u64(cEmDamageCheck*, cObjHitInfo*, void**, void*)
+constexpr std::uintptr_t kRvaHookSendShellBreakableDmg   = 0x1CC9870U; // void(uEnemy*, void* shell, u8 dmg)
+constexpr std::uintptr_t kRvaHookGetHmCtrlIfMain         = 0x19A5610U; // void*(uPlayer*)
+constexpr std::uintptr_t kRvaHookGetPlSlave              = 0x19A5680U; // void*(uPlayer*) (must return null for ally!)
+constexpr std::uintptr_t kRvaHookGetPlSlave2             = 0x19A56C0U; // void*(uPlayer*) (must return null for ally!)
+constexpr std::uintptr_t kRvaHookCanEvalTransitions      = 0x118D510U; // u8(cHumanController*)
+constexpr std::uintptr_t kRvaHookAStageFinalize          = 0x0249C10U; // void(aStage*)
+constexpr std::uintptr_t kRvaHookALobbyFinalize          = 0x025C710U; // void(aLobby/aHub*)
+constexpr std::uintptr_t kRvaHookRequestGesture          = 0x20449D0U; // void(uPlayer*, u32 gestureOrPoseId, u8 subFlag)
+constexpr std::uintptr_t kRvaHookRequestItem             = 0x11A1140U; // void(PlMaster*, u32 itemOrToolId)
+constexpr std::uintptr_t kRvaHookSTimeKillEffects        = 0x1B83340U; // void(sTime*) (suppress during ally PlMaster dtor)
+constexpr std::uintptr_t kRvaHookSMhGuiSelectAmmoItem    = 0x1ADEA90U; // void(sMhGUI*, u32 ammoItemId)
+constexpr std::uintptr_t kRvaHookSMhGuiNotify            = 0x1AE5300U; // void(sMhGUI*, int32_t notifyId, u8 p3)
+constexpr std::uintptr_t kRvaHookSMhGuiPopup             = 0x1ADD370U; // void(sMhGUI*, u64 p2, void* p3)
+constexpr std::uintptr_t kRvaHookSMhGuiPopup2            = 0x1AD6070U; // void(sMhGUI*, void* p2, void* p3, void* p4, u8 p5)
+constexpr std::uintptr_t kRvaHookSMhGuiItemToast         = 0x1AD5FC0U; // void(sMhGUI*, void* p2)
+constexpr std::uintptr_t kRvaHookUGuiCraftExecute        = 0x10BC470U; // void(uGUICraft*, int32_t count)
+constexpr std::uintptr_t kRvaHookSMhNetworkSendPacket    = 0x1B0E2B0U; // u64(sMhNetwork*, void* pkt, u32 session)
+constexpr std::uintptr_t kRvaHookSMhPadRumbleA           = 0x1B16F80U; // void(sMhPad*, u32 bit, u8 allBits) (sMhPad::setInputMask; suppress in AllyExecContext; keep symbol name)
+constexpr std::uintptr_t kRvaHookSMhPadRumbleB           = 0x1B16EE0U; // void(sMhPad*, void* p2)
+constexpr std::uintptr_t kRvaHookSScreenBlurSetA         = 0x0FCC4C0U; // void(sScreenBlur*, float p2, u32 p3)
+constexpr std::uintptr_t kRvaHookSScreenBlurSetB         = 0x0FCC500U; // void(sScreenBlur*, float p2, u32 p3)
+constexpr std::uintptr_t kRvaHookSScreenBlurSetC         = 0x0FCC550U; // void(sScreenBlur*, float p2, float p3, float p4, u32 p5, u32 p6)
+constexpr std::uintptr_t kRvaHookSChatAutoShoutout       = 0x1A52450U; // void(sChat*, u32 shoutId)
+constexpr std::uintptr_t kRvaHookSChatShowMessage        = 0x1A540D0U; // void(sChat*, const char* msg, float p3, u32 p4, u8 p5)
+constexpr std::uintptr_t kRvaHookSQuestIncItemUsed       = 0x1B4D920U; // void(sQuest*)
+constexpr std::uintptr_t kRvaHookSQuestIncStatByIdx      = 0x1B4D8C0U; // void(sQuest*, int32_t idx)
+constexpr std::uintptr_t kRvaHookSQuestAddStatD8         = 0x1B4D7D0U; // void(sQuest*, int32_t delta)
+constexpr std::uintptr_t kRvaHookSQuestRecordMount       = 0x1B4D7F0U; // void(sQuest*)
+constexpr std::uintptr_t kRvaHookSQuestIncStatE0         = 0x1B4D810U; // void(sQuest*)
+constexpr std::uintptr_t kRvaHookWideRangeHeal           = 0x119F9D0U; // void(PlMaster* ctrl) (local Wide-Range/Powder fan-out)
+constexpr std::uintptr_t kRvaHookUPlayerConsumeItem      = 0x1F7BEE0U; // void(uPlayer*, int32_t count) (consumable deduct + Wide-Range 0x4000)
+constexpr std::uintptr_t kRvaHookGetPouchCountInner      = 0x1896EC0U; // u32(u32 itemId, int32_t mode)
+constexpr std::uintptr_t kRvaHookModifyItemPouch         = 0x18951E0U; // int32_t(u32 itemId, int32_t delta, int32_t mode, u64 p4)
+constexpr std::uintptr_t kRvaHookUWp00_01Move            = 0x211C410U; // void(void* wp) (GS/SnS)
+constexpr std::uintptr_t kRvaHookUWp02_03Move            = 0x211E3A0U; // void(void* wp) (DB/LS)
+constexpr std::uintptr_t kRvaHookUWp08Move               = 0x21237B0U; // void(void* wp) (SA)
+constexpr std::uintptr_t kRvaHookUWp04Move               = 0x2126400U; // void(void* wp) (Hammer)
+constexpr std::uintptr_t kRvaHookUWp05Move               = 0x2128C20U; // void(void* wp) (HH)
+constexpr std::uintptr_t kRvaHookUWp06Move               = 0x212A910U; // void(void* wp) (Lance)
+constexpr std::uintptr_t kRvaHookUWp07Move               = 0x212DED0U; // void(void* wp) (GL)
+constexpr std::uintptr_t kRvaHookUWp09AMove              = 0x2131CC0U; // void(void* wp) (CB variant A)
+constexpr std::uintptr_t kRvaHookUWp09BMove              = 0x2133A70U; // void(void* wp) (CB variant B)
+constexpr std::uintptr_t kRvaHookUWp10Move               = 0x2136400U; // void(void* wp) (IG)
+constexpr std::uintptr_t kRvaHookUWp10InsectMove         = 0x213D3D0U; // void(void* insect) (Kinsect)
+constexpr std::uintptr_t kRvaHookUWp11Move               = 0x2144210U; // void(void* wp) (Bow coating tick)
+constexpr std::uintptr_t kRvaHookUWp11LateMove           = 0x2144EC0U; // void(void* wp) (Bow coating consume on shot)
+constexpr std::uintptr_t kRvaHookUWpBowgunMove           = 0x214DFA0U; // void(void* wp) (Bowgun reload tick)
+constexpr std::uintptr_t kRvaHookUGimmickOnMessage       = 0x1CEC870U; // void(uGimmick*, void* msg)
+constexpr std::uintptr_t kRvaHookUGm000OnMessage         = 0x1CF31C0U; // void(uGm000*, void* msg) (suppress ally 0x0D/0x0E/0x0F/0x46)
+constexpr std::uintptr_t kRvaHookUEnemyOnMessage         = 0x1CC80F0U; // void(uEnemy*, void* msg)
+constexpr std::uintptr_t kRvaHookUEmDetachPartsOnMessage = 0x1C88B70U; // void(uEmDetachParts*, void* msg) (severed tail carve isolation)
+constexpr std::uintptr_t kRvaHookUEnemyLifeRideRequest   = 0x1CC6980U; // void(uEnemy*, uPlayer*) (Wingdrake local hitch, no net packet)
+constexpr std::uintptr_t kRvaHookCBtnMsgCancelSlot1      = 0x179F400U; // void(cButtonMessage*) (skip host sMhGUI cancel for ally)
+constexpr std::uintptr_t kRvaHookSActBtnUnregister       = 0x1A42A70U; // void(sActBtn*, PassiveObject*) (evict per-ally interact quota cache)
+// v0.4.0 Hook sites (+5 Trampoline hooks: P0.4 / P0.5 / P1.1 / P1.2)
+constexpr std::uintptr_t kRvaHookYokuryuWarpOnEnter      = 0x0EF6FB0U; // void(void* transObj) (14B clean; isolate uGm063_200 +0xD10 intro flag)
+constexpr std::uintptr_t kRvaHookCmdCtrlCalcStickDir     = 0x122EF00U; // void(void* cmdCtrl) (19B clean; virtual camera basis when cam_rel==1)
+constexpr std::uintptr_t kRvaHookModoridamaUpdate        = 0x17A8040U; // u8(void* act) (15B clean; Farcaster fade-wait bypass for ally)
+constexpr std::uintptr_t kRvaHookSUserDataGetSave        = 0x1B8DBB0U; // void*(sUserData*) (14B clean; sparse shadow control-profile save)
+constexpr std::uintptr_t kRvaHookUAiEmSetTargetCombatState = 0x1BB4B60U; // u8(uAiEm*, uPlayer*, i32 state) (15B clean; block online cPacketEmStateMessage for ally)
+// v0.4.1 Hook sites (+2 Trampoline hooks: Bug 3 pure-local Gesture & Pose transition isolation)
+constexpr std::uintptr_t kRvaHookActGestureOnEval        = 0x1932C80U; // int32_t(void* transObj) (17B clean; bypass host sMhPad+0xE68/+0xE88 for ally)
+constexpr std::uintptr_t kRvaHookActPoseOnEval           = 0x1932FF0U; // int32_t(void* transObj) (17B clean; bypass host sMhPad+0xE68/+0xE88 for ally)
+constexpr std::uintptr_t kRvaHookCCamShakeMgrStop         = 0x028A240U; // void(void* shakeMgr, int32_t idx) (14B clean)
+constexpr std::uintptr_t kRvaHookPlCamCtrlSub99B50        = 0x1299B50U; // void(void* camCtrl) (17B clean)
+constexpr std::uintptr_t kRvaHookPlCamCtrlUpdateAutoTarget = 0x12A30D0U; // void(void* camCtrl) (18B clean)
+constexpr std::uintptr_t kRvaHookPlCamCtrlReadMouseDelta  = 0x12AB750U; // float*(void* camCtrl, float* outVec2) (15B clean)
+constexpr std::uintptr_t kRvaHookPlCamCtrlUpdateRenderDof = 0x12ABAC0U; // void(void* camCtrl) (16B clean)
+constexpr std::uintptr_t kRvaHookSMhCamClearAllShakes     = 0x1AC4EF0U; // void(void* sMhCam) (15B clean)
+constexpr std::uintptr_t kRvaHookSMhCamAddShake           = 0x1AC5010U; // uint32_t(void* sMhCam, const void* param, const float* pos) (15B clean)
+constexpr std::uintptr_t kRvaHookUMhCameraMove            = 0x1FA11A0U; // void(void* uMhCam) (15B clean; vtable MoveLine 0x10)
+
+constexpr std::uintptr_t kRvaRetPlMasterPreMoveReqGesture = 0x11A388DU; // exact ret RVA of call 0x1420449D0 in PlMaster::preMove (auto-sheathe loop)
+
+// Struct offsets (verified 15.23)
+constexpr std::size_t kSizeUPlayer                       = 0x13EE0U;
+constexpr std::size_t kSizePlMaster                      = 0x5F20U;
+constexpr std::size_t kOffSMhUnitMoveLine10Attr          = 10U * 0xF8U + 0x98U; // 0xA48: mMoveLine[10].mAttr (bit 0 = MT parallel)
+constexpr std::size_t kOffSMhUnitMoveLine10DeltaSec      = 10U * 0xF8U + 0xA4U; // 0xA54: float mMoveLine[10].mDeltaSec (unscaled by hitstop; copied to unit+0x68 before vft[+0xE8])
+constexpr std::size_t kOffSMhAreaAreaId                  = 0xD328U;  // int32_t mAreaID
+constexpr std::size_t kOffSMhGuiGhillieFlag              = 0x14779U; // uint8_t sMhGUI ghillie HUD indicator
+constexpr std::size_t kOffSQuestIconId                   = 0x7CU;    // uint32_t sQuest::mIconId (bit 10 = 0x400 infinite stamina)
+constexpr std::size_t kOffSEnemyAiList                   = 0x38U;    // uAiEm*[0x80]
+constexpr std::size_t kMaxSEnemyAiSlots                  = 0x80U;
+constexpr std::size_t kOffSActBtnCS                      = 0x08U;    // CRITICAL_SECTION sActBtn::mCS
+constexpr std::size_t kOffSActBtnEntries                 = 0x40U;    // sActBtn entry array start
+constexpr std::size_t kStrideSActBtnEntry                = 0xA0U;    // sActBtn entry stride
+constexpr std::size_t kMaxSActBtnEntries                 = 0x5DCU;   // max sActBtn entries (1500)
+constexpr std::size_t kOffSActBtnCount                   = 0x3A9C0U; // uint64_t live sActBtn entry count
+constexpr std::size_t kOffAllocatorVftFree               = 0x68U;    // MtDefaultAllocator::vft->Free (slot 13)
+
+constexpr std::size_t kOffUnitFlags                      = 0x0CU;    // uint8_t (bits 1..3 live)
+constexpr std::size_t kOffUnitTagBit                     = 0x60U;    // uint64_t (bit 0 = player, bit 1 = enemy)
+constexpr std::size_t kOffUnitDeltaSec                   = 0x68U;    // float mDeltaSec
+constexpr std::size_t kOffUPlayerPos                     = 0x160U;   // float[4] mPos
+constexpr std::size_t kOffUPlayerQuat                    = 0x170U;   // float[4] mQuat
+constexpr std::size_t kOffUPlayerForward                 = 0x230U;   // float[4] mModelMatrix forward basis
+constexpr std::size_t kOffUPlayerObjColl                 = 0x6A8U;   // cpObjCollision*
+constexpr std::size_t kOffUPlayerCollPos                 = 0xA50U;   // float[4] collision capsule pos
+constexpr std::size_t kOffUPlayerHmCtrl                  = 0x14F8U;  // cHumanControllerPlMaster*
+constexpr std::size_t kOffUPlayerPrevPos                 = 0x1520U;  // float[4] prev pos
+constexpr std::size_t kOffUPlayerActionCtrl              = 0x61C8U;  // cActionController
+constexpr std::size_t kOffUPlayerActionSet               = 0x6274U;  // int32_t current action set (layer 0)
+constexpr std::size_t kOffUPlayerActionId                = 0x6278U;  // int32_t current action id (layer 0)
+constexpr std::size_t kOffUPlayerActCbList0              = 0x62A8U;  // cActionController callback list 0 (onActionStart)
+constexpr std::size_t kOffUPlayerActCbList1              = 0x63D0U;  // cActionController callback list 1 (onActionEnd)
+constexpr std::size_t kOffUPlayerActCbList2              = 0x64F8U;  // cActionController callback list 2 (onActionCancel)
+constexpr std::size_t kOffUPlayerActionEnabled           = 0x6876U;  // uint8_t mActionController.enabled (+0x61C8+0x6AE)
+constexpr std::size_t kOffUPlayerActCbList3              = 0x6958U;  // secondary action callback list 3
+constexpr std::size_t kOffUPlayerIsHubMode               = 0x7626U;  // uint8_t (1 = hub, 0 = quest/training)
+constexpr std::size_t kOffUPlayerHealthMgr               = 0x7630U;  // cpHealthManager* (+0x60 maxHp, +0x64 curHp)
+constexpr std::size_t kOffUPlayerStaminaMgr              = 0x7638U;  // cpStaminaManager* (+0x69 consumeFlag, +0x6C cur, +0x70 baseMax, +0x74 runtimeMax)
+constexpr std::size_t kOffStamMgrRuntimeMax              = 0x74U;    // float canonical runtime stamina cap (cpStaminaController)
+constexpr std::size_t kOffUPlayerDmgCheck                = 0x7658U;  // cpHmDamageCheck* (+0x6C reactionId)
+constexpr std::size_t kOffUPlayerWpDrawn                 = 0x76A8U;  // uint8_t (1 = weapon drawn)
+constexpr std::size_t kOffUPlayerCurWeapon               = 0x76B0U;  // uWeaponMain*
+constexpr std::size_t kOffUPlayerWpParam                 = 0x7810U;  // cWpXXParam*
+constexpr std::size_t kOffUPlayerStatusMgr               = 0x7D20U;  // cHumStatusManager*
+constexpr std::size_t kOffStatusMgrFatalisBoost          = 0x7C0U;   // uint8_t Fatalis Legend 4pc 200 HP/Stam flag
+constexpr std::size_t kOffStatusMgrSafiTickFlag          = 0x9B9U;   // uint8_t Safi/Dragonvein heal timer gate (zeroed by PlSlave::init)
+constexpr std::size_t kOffUPlayerAimVec3D                = 0x7DB0U;  // float[12] (0x7DB0 3D aim, 0x7DC0 XZ aim, 0x7DD0 3D unit target dir)
+constexpr std::size_t kOffUPlayerAimLerpFlag             = 0x7DE0U;  // uint8_t (remote-player aim lerp active)
+constexpr std::size_t kOffUPlayerSlingerHolder           = 0x7E10U;  // cSlingerAmmoHolder (+0x3F8 ammoId, +0x10+id*0x18 count)
+constexpr std::size_t kOffUPlayerLifeRideEm              = 0x7918U;  // uEnemy* ridden Wingdrake (31000)
+constexpr std::size_t kOffUPlayerBtnMsg                  = 0x7940U;  // nHm::cButtonMessage (slot states +0x230..+0x240)
+constexpr std::size_t kOffCBtnMsgPlayerPtr               = 0x08U;    // uPlayer* owner of nHm::cButtonMessage
+constexpr std::size_t kOffCBtnMsgOwnerSlot1              = 0x170U;   // cUnit* active target in slot 1 (pickup/gather/carve)
+constexpr std::size_t kOffCBtnMsgOwnerSlot4              = 0x1B8U;   // cUnit* active target in slot 4 (wingdrake)
+constexpr std::size_t kOffCBtnMsgSlot1State              = 0x234U;   // int32_t slot 1 state (0=idle, 1=armed, 2=active)
+constexpr std::size_t kOffCBtnMsgSlot4State              = 0x240U;   // int32_t slot 4 state
+constexpr std::size_t kOffUPlayerBtnMsgSlot2Owner        = 0x7AC8U;  // cUnit* cButtonMessage slot 2 owner (uGm063 Camp Wingdrake)
+constexpr std::size_t kOffUPlayerBtnMsgSlot2State        = 0x7B78U;  // int32_t slot 2 state
+constexpr std::size_t kOffUPlayerVftActBtnMsg            = 0x438U;   // uPlayer::vft[0x438 / 8] (0x142040F90)
+constexpr std::size_t kOffUPlayerSpecialFlags0           = 0x8938U;  // uint32_t (bit 0 = local PlMaster sim; required by cpHmDamageCheck!)
+constexpr std::size_t kOffUPlayerSpecialFlags1           = 0x893CU;  // uint32_t (bit 3 = 0x23 Slinger Aim/Burst, bit 4 = 0x24, bit 5 = 0x25)
+constexpr std::size_t kOffUPlayerSpecialFlags7           = 0x8954U;  // uint32_t (bit 30 = special hurtbox posture)
+constexpr std::size_t kOffUPlayerSlaveFlags              = 0x8A00U;  // uint32_t (PlSlave::init sets 0x8002; bit 13 = 0x2000)
+constexpr std::size_t kOffUPlayerHitstopState            = 0xB2E0U;  // int32_t (-1 off, 0 pre, 1 ramp, 2 post)
+constexpr std::size_t kOffUPlayerSlingerVisFlag          = 0xE16EU;  // uint8_t (1 = slinger arm pods/gimmick loaded & visible)
+constexpr std::size_t kOffUPlayerSlingerEquip            = 0xEEC0U;  // void* (slinger equip subobject; required by setAmmo/clearAmmo)
+constexpr std::size_t kOffUPlayerSteamId                 = 0x12600U; // uint64_t
+constexpr std::size_t kOffUPlayerHmCtrlDup               = 0x12608U; // cHumanControllerPlMaster* (duplicate slot)
+constexpr std::size_t kOffUPlayerRumbleFlag              = 0x12950U; // uint8_t
+constexpr std::size_t kOffUPlayerTargetedEmList          = 0x129D8U; // cTargetedEmInfo[64] (stride 0x30: +0x08 uAiEm*, +0x20 state)
+constexpr std::size_t kOffUPlayerTargetedEmCount         = 0x135D8U; // uint64_t active combat target count
+constexpr std::size_t kOffUPlayerReticlePos              = 0x13620U; // float[4] reticle world pos
+constexpr std::size_t kOffUPlayerHealthAugCd             = 0x13630U; // float Health Regen Augment cooldown (decayed in uPlayer::move @ 0x1420399C9)
+constexpr std::size_t kOffUPlayerCreateInfo              = 0x13690U; // nPl::cPlayerCreateInfo
+constexpr std::size_t kOffUPlayerFastTravelMode          = 0x139B0U; // int32_t pending fast-travel mode (-1 idle, >=0 active)
+constexpr std::size_t kOffUPlayerYokuryuUnit            = 0x139F0U; // uAccessoryYokuryu* Camp Wingdrake unit
+
+constexpr std::size_t kOffPlMasterCmdCtrl                = 0x10U;    // cPlayerCommandController
+constexpr std::size_t kOffPlMasterVPadBits               = 0x28U;    // uint64_t (46 virtual buttons)
+constexpr std::size_t kOffPlMasterVPadLStickX            = 0x30U;    // float
+constexpr std::size_t kOffPlMasterVPadLStickY            = 0x34U;    // float
+constexpr std::size_t kOffPlMasterVPadRStickX            = 0x38U;    // float
+constexpr std::size_t kOffPlMasterVPadRStickY            = 0x3CU;    // float
+constexpr std::size_t kOffPlMasterPadButtons             = 0x58U;    // cPadButton[46] (46 * 0x28 = 0x730 bytes)
+constexpr std::size_t kSizePlMasterPadButtons            = 46U * 0x28U;
+constexpr std::size_t kOffPlMasterCamRelative            = 0x9F3U;   // uint8_t (1=camera-rel, 0=world XZ)
+constexpr std::size_t kOffPlMasterParentPtr              = 0xD90U;   // uHuman* base parent
+constexpr std::size_t kOffPlMasterPlayerPtr              = 0xDB0U;   // uPlayer*
+constexpr std::size_t kOffWeaponOwnerPtr                 = 0x9B0U;   // uPlayer* on uWeaponMain / uWp11 / uWpBowgun
+constexpr std::size_t kOffUWeaponSubUnitPtr              = 0x2208U;  // cUnit* sub-weapon unit on SnS/DB/CB
+constexpr std::size_t kOffUWeaponHealthAugLevel          = 0x226CU;  // int32_t Health Regen Augment level (index 5 of wp+0x2258[8])
+constexpr std::size_t kOffUWp10KinsectPtr                = 0x2350U;  // uWp10Insect* on Insect Glaive uWp10
+constexpr std::size_t kOffUShellOwnerPlayer              = 0xB40U;   // uPlayer* owner on uShellBase (Wyvernblast / Sticky / WSB)
+constexpr std::size_t kOffCmdCtrlPadButtons              = 0x48U;    // cPadButton[46] (relative to cmdCtrl; stride 0x28)
+constexpr std::size_t kOffCmdCtrlBit4                    = 0x790U;   // uint32_t mCmds[0].mBit[4]
+constexpr std::size_t kOffCmdCtrlRStickEn                = 0x9A8U;   // uint8_t mCmdRStick.field_0x30
+
+constexpr std::size_t kOffUGimmickPassiveObj             = 0x480U;   // nActBtn::PassiveObject (+0x40 angleMode, +0x50 pos, +0x60 fwd, +0x74 angleDeg, +0x78 en, +0x79 active)
+constexpr std::size_t kOffUGimmickSpecialType            = 0x8D8U;   // uint32_t (0x84 = non-pouch/slinger)
+constexpr std::size_t kOffUGm000PopPickData              = 0xCC0U;   // cPopPickData (+0x08 ring[16]*0xC, +0xC8 head, +0xD0 ringCnt, +0xDC remPicks, +0xE0 isInfinite)
+constexpr std::size_t kOffUGm000PickItem                 = 0xDD0U;   // int32_t mPickItem
+constexpr std::size_t kOffUGm000GetNum                   = 0xDD8U;   // uint32_t mGetNum
+constexpr std::size_t kOffUGm000FlagsE14                 = 0xE14U;   // uint32_t (bit 13 = disabled/exhausted)
+constexpr std::size_t kOffUEnemyLifeRideMgr              = 0x1C210U; // nEmRide::LifeRideManager (+0x20 rider uPlayer*, +0x40 PassiveObject)
+constexpr std::size_t kOffUEnemyHagitori                 = 0x1DE70U; // cEmPopHolder / cEmHagitori (+0xA20 cPopPickData, +0xAFC remCarves, +0xB00 isInfinite)
+constexpr std::size_t kOffUEmDetachHagitori              = 0x7640U;  // cEmPopHolder on severed tail uEmDetachParts
+
+// v0.4.0 Verified Struct Sizes & Offsets (P0.1/P0.2/P0.3/P0.4/P0.5/P1.1/P1.4/P2.1)
+constexpr std::size_t kSizeCUserData                     = 0x26CC00U; // cUserData save slot size (sparse shadow ctrl save)
+constexpr std::size_t kOffSaveEquipBox                   = 0x41068U;  // cEquipWork[2500] (stride 0x98)
+constexpr std::size_t kOffSaveMantleBox                  = 0xE92E8U;  // cEquipWork[128] (stride 0x98, indexed by toolId)
+constexpr std::size_t kOffSaveEquipMySets                = 0x10CBE8U; // cEquipMySetParam[224] (stride 0x2B0)
+constexpr std::size_t kSizeCEquipWork                    = 0x98U;
+constexpr std::size_t kSizeCEquipMySetParam              = 0x2B0U;
+constexpr std::size_t kMaxEquipBoxSlots                  = 2500U;
+constexpr std::size_t kMaxEquipMySets                    = 224U;
+
+constexpr std::size_t kOffSPlayerSlotKitchenEffect       = 0x3A0U;    // cPlKitchenEffect (size 0x28) inside sPlayer::cPlayerInfo (stride 0x740)
+constexpr std::size_t kSizePlKitchenEffect               = 0x28U;
+constexpr std::size_t kOffSPlayerSlotKitchenDirty        = 0x3C8U;    // uint8_t dirty flag consumed by sPlayer::applyKitchenEffect
+constexpr std::size_t kOffStatusMgrKitchenEffectPtr      = 0x18U;     // cPlKitchenEffect* on cHumStatusManager
+constexpr std::size_t kOffStatusMgrMoxieActive           = 0x7C6U;    // uint8_t Felyne Moxie active flag on cHumStatusManager
+constexpr std::int32_t kFoodSkillIdFelyneMoxie           = 0x27;
+
+constexpr std::size_t kSizePlayerCreateInfo              = 0x270U;    // nPl::cPlayerCreateInfo
+constexpr std::size_t kOffCreateInfoArmorIds             = 0xACU;     // uint32_t[6] (Head..Legs, Charm)
+constexpr std::size_t kOffCreateInfoLayeredArmorIds      = 0xC4U;     // uint32_t[6] layered model IDs
+constexpr std::size_t kOffCreateInfoArmorDecos           = 0xDCU;     // int32_t[6][3]
+constexpr std::size_t kOffCreateInfoArmorLevels          = 0x124U;    // uint32_t[6]
+constexpr std::size_t kOffCreateInfoArmorAugMask         = 0x148U;    // uint32_t 6-bit limit-break bitmask
+constexpr std::size_t kOffCreateInfoWpType               = 0x1D0U;    // uint32_t (0..13)
+constexpr std::size_t kOffCreateInfoWpId                 = 0x1D4U;    // uint32_t
+constexpr std::size_t kOffCreateInfoWpDecos              = 0x1D8U;    // int32_t[3]
+constexpr std::size_t kOffCreateInfoWpCustomMods         = 0x1E4U;    // uint32_t[5] (Bowgun mods OR IG [0]=kinsectId, [1]=elemLvl)
+constexpr std::size_t kOffCreateInfoHrAugments           = 0x1F8U;    // uint32_t[3]
+constexpr std::size_t kOffCreateInfoMantleIds            = 0x204U;    // int32_t[2]
+constexpr std::size_t kOffCreateInfoMantleIsPlus         = 0x20CU;    // uint8_t[2]
+constexpr std::size_t kOffCreateInfoMantleDecos          = 0x210U;    // int32_t[2][3]
+constexpr std::size_t kOffCreateInfoHasIceborne          = 0x228U;    // uint8_t
+constexpr std::size_t kOffCreateInfoPendantId            = 0x22CU;    // int32_t
+constexpr std::size_t kOffCreateInfoSafiSetSkillId       = 0x230U;    // uint32_t[5] ([0] via 0x0B1BF70U)
+constexpr std::size_t kOffCreateInfoLayeredWpBase        = 0x244U;    // int32_t
+constexpr std::size_t kOffCreateInfoLayeredWpParts       = 0x248U;    // int32_t
+constexpr std::size_t kOffCreateInfoCustomUpgrades       = 0x24CU;    // uint8_t[12]
+constexpr std::size_t kOffCreateInfoMrAugments           = 0x258U;    // uint8_t[8]
+constexpr std::size_t kOffCreateInfoSafiAwakenings       = 0x260U;    // uint16_t[6]
+constexpr std::size_t kOffCreateInfoIsArenaPreset        = 0x26CU;    // uint8_t
+
+constexpr std::size_t kOffUPlayerAimHitPos0              = 0x7D30U;   // float[4] primary aim hit world pos
+constexpr std::size_t kOffUPlayerAimHitPos1              = 0x7D40U;   // float[4] secondary aim hit world pos
+constexpr std::size_t kOffUPlayerAimTargetUnit           = 0x7DF0U;   // cUnitPtr aimed target unit (use CUnitRefAssign!)
+constexpr std::size_t kOffUPlayerAimTargetIdx            = 0x7E08U;   // int32_t aimed part/sub index
+constexpr std::size_t kOffUPlayerAimSlotSel0             = 0x82D0U;   // int32_t action-driven aim slot selector 0
+constexpr std::size_t kOffUPlayerAimSlotSel1             = 0x82D8U;   // int32_t action-driven aim slot selector 1
+constexpr std::size_t kOffUPlayerAimRay                  = 0x12700U;  // embedded camera-free aim raycaster
+constexpr std::size_t kOffUPlayerAimMode                 = 0x128F0U;  // int32_t aim mode from uPlayer::getAimMode
+constexpr std::size_t kOffUPlayerTargetedEmActiveCount   = 0x135F0U;  // uint64_t active large-monster combat count
+
+constexpr std::size_t kOffPlMasterActiveMantleId         = 0xE04U;    // int32_t active mantle ID (0..19)
+constexpr std::size_t kOffPlMasterMantleCooldowns        = 0xE0CU;    // float[20] per-mantle remaining cooldown
+constexpr std::size_t kOffPlMasterMantleTimers           = 0xEFCU;    // float[20] per-mantle remaining active timer
+
+constexpr std::size_t kOffUWeaponType                    = 0x9F8U;    // int32_t weapon type (0..13) on uWeaponMain
+constexpr std::size_t kOffUWeaponSharpnessCur            = 0x20F8U;   // int32_t current sharpness on melee uWeaponMain
+constexpr std::size_t kOffUWpBowChargeLevel              = 0x23B4U;   // int32_t Bow current charge level
+constexpr std::size_t kOffUWpBowChargeMax                = 0x23B8U;   // int32_t Bow max charge level
+constexpr std::size_t kOffUWpBowActiveCoatingIdx         = 0x23C8U;   // int32_t Bow applied coating index (-1 or 0..5)
+constexpr std::size_t kOffUWpBowSelectedCoatingItem      = 0x23CCU;   // uint32_t Bow cursor coating item ID (0 or 0xAD..0xB4)
+constexpr std::size_t kOffUWpGunSpecialLoaded            = 0x2350U;   // uint8_t Bowgun special ammo loaded flag
+constexpr std::size_t kOffUWpGunSpecialType              = 0x2354U;   // int32_t HBG special ammo type (1=Wyvernheart)
+constexpr std::size_t kOffUWpGunSpecialGauge             = 0x2358U;   // float HBG Wyvernheart gauge
+constexpr std::size_t kOffUWpGunSpecialStock             = 0x235CU;   // int32_t HBG Wyvernsnipe stock
+constexpr std::size_t kOffUWpGunAmmoArray                = 0x23A0U;   // cAmmo[0x29] (+0x08 mag, +0x0C reserve, +0x10 cap)
+constexpr std::size_t kStrideUWpGunAmmo                  = 0x18U;
+constexpr std::size_t kOffUWpGunCurAmmoIdx               = 0x27C8U;   // uint32_t Bowgun current ammo slot index
+constexpr std::size_t kOffUWpGunShotAmmoIdx              = 0x27D0U;   // uint32_t Bowgun latched shot ammo index
+constexpr std::size_t kOffUWpGunReloadAmmoIdx            = 0x27D4U;   // uint32_t Bowgun latched reload ammo index
+constexpr std::size_t kOffUWpGunSelAmmoItemId            = 0x27DCU;   // uint32_t Bowgun selected ammo item ID
+constexpr std::size_t kOffUWpLbgWyvernblastStock         = 0x2848U;   // int32_t LBG Wyvernblast mine stock
+constexpr std::size_t kOffUWpLbgWyvernblastTimer         = 0x284CU;   // float LBG Wyvernblast recharge timer
+
+constexpr std::size_t kOffCBtnMsgSlot2State              = 0x238U;    // int32_t slot 2 state (relative to cButtonMessage +0x7940)
+constexpr std::size_t kOffUGm063QuestStageGate           = 0xC40U;    // int32_t quest stage gate on uGm063
+constexpr std::size_t kOffUGm063IntroUsedFlag            = 0xD10U;    // uint8_t intro drop used flag on uGm063_200
+constexpr std::size_t kOffSCampListEntries               = 0x38U;     // sCampList entry array (stride 0x18, max 16)
+constexpr std::size_t kStrideSCampListEntry              = 0x18U;
+constexpr std::size_t kMaxSCampListEntries               = 16U;
+constexpr std::size_t kOffMotionCurFrame                 = 0x5CU;     // float nAnimation::Motion::mFrame
+constexpr std::size_t kOffMotionMaxFrame                 = 0x64U;     // float nAnimation::Motion::mFrameMax
+
+constexpr std::size_t kOffUEnemyHealthMgr                = 0x7670U;   // cpHealthManager* on uEnemy (NOT 0x7630!)
+constexpr std::size_t kOffUEnemyMonsterId                = 0x12280U;  // int32_t monster ID
+constexpr std::size_t kOffUEnemySubId                    = 0x12290U;  // int32_t monster sub-ID
+constexpr std::size_t kOffUEnemyCombatMgr                = 0x12298U;  // cEmCombatManager
+constexpr std::size_t kOffUEnemyDetectThreshold          = 0x12568U;  // float mDetectThreshold (cm + 0x2D0)
+constexpr std::size_t kOffUEnemyInCombat                 = 0x125E1U;  // uint8_t mInCombat (cm + 0x349)
+constexpr std::size_t kOffCombatMgrTargetList            = 0x10U;     // target slots[0..7] inside cEmCombatManager
+constexpr std::size_t kStrideCombatTarget                = 0x58U;     // +0x08 target, +0x0C aggro, +0x10 inCombat, +0x40/41 stealth, +0x44 force, +0x50 lastState
+constexpr std::size_t kOffUEnemyCondList                 = 0x1BC40U;  // cEmCondition*[25]
+constexpr std::size_t kOffUEnemyAngryParam               = 0x1BD08U;  // cEmAngryParam
+constexpr std::size_t kOffUEnemyAngryState               = 0x1BE44U;  // int32_t (1 = enraged)
+constexpr std::size_t kOffUEnemyAngryTimer               = 0x1BE54U;  // float elapsed enrage seconds
+constexpr std::size_t kOffUEnemyAngryDurA                = 0x1BE58U;  // float base enrage duration
+constexpr std::size_t kOffUEnemyAngryDurB                = 0x1BE5CU;  // float bonus enrage duration
+constexpr std::size_t kOffUEnemyMountMgr                 = 0x1C138U;  // nEmRide::MountManager (pass to kRvaFnLifeRideGetRider)
+constexpr std::size_t kOffUEnemyDeadFlags                = 0x1EA80U;  // uint32_t (bit 10 = dead)
+
+// v0.4.1 Verified Struct Sizes & Offsets (st504 Bugs 2/3/4)
+constexpr std::size_t kOffUnitGroupCount                 = 0x08U;     // uint32_t count in sMhUnit::getGroup(sUnit, groupIdx)
+constexpr std::size_t kOffUnitGroupUnits                 = 0x18U;     // void** unit pointer array in sMhUnit::getGroup
+constexpr std::uint32_t kUnitGroupAimTargets             = 0x22U;     // UnitGroup 0x22 (large monsters, st504 em062/pole/barrels, wedge beetles)
+
+constexpr std::size_t kOffObjCollNodeCount               = 0x158U;    // uint32_t active cNode count on cpObjCollision
+constexpr std::size_t kOffObjCollNodeArray               = 0x168U;    // void** cNode* array on cpObjCollision
+constexpr std::size_t kOffCollNodeGeomCount              = 0x58U;     // uint32_t cGeom count on cpObjCollision::cNode
+constexpr std::size_t kOffCollNodeGeomArray              = 0x68U;     // void** cGeom* array on cpObjCollision::cNode
+constexpr std::size_t kOffCollNodeSCollNode              = 0x80U;     // sCollision::NodeObject* (+0x98 nodeAttr)
+constexpr std::size_t kOffCollNodeResCollNode            = 0xA0U;     // cCollNode* / cCollNodeEm* (mpCollNode)
+constexpr std::size_t kOffCollNodeAttackParam            = 0xA8U;     // mpAttackParam (non-null on attack hitboxes, null on hurtboxes)
+constexpr std::size_t kOffCollNodeDestroyReq             = 0xB0U;     // uint8_t mDestroyReq on cpObjCollision::cNode
+constexpr std::size_t kOffCollNodeEnabled                = 0xB1U;     // uint8_t active/enabled flag on cpObjCollision::cNode
+constexpr std::size_t kOffNodeObjAttr                    = 0x98U;     // uint32_t nodeAttr on sCollision::NodeObject (bit 0x01 dmg, 0x02 atk, 0x30 push)
+constexpr std::size_t kOffCollEmAttr                     = 0x98U;     // uint32_t mEmAttr on cCollNodeEm (bit 0x80 = IGNORE_HIT)
+constexpr std::size_t kOffCollGeomSrc                    = 0x08U;     // void* mpSrcGeom
+constexpr std::size_t kOffCollGeomShape                  = 0x18U;     // void* mpShape (MtGeometry*: +0x08 i32 type: 5=Sphere, 6/9/19=Capsule/Cyl/LSS, 8=OBB)
+constexpr std::size_t kOffCollGeomPartActive             = 0x38U;     // uint8_t mPartActive on cpObjCollision::cGeom
+
+constexpr std::size_t kOffUPlayerSkillCtrl               = 0x126D8U;  // cpPlSkillController*
+constexpr std::size_t kOffUPlayerClawTargetUnit          = 0x13600U;  // cUnitPtr (24B, NOT float[4]!) aimed claw/ranged target unit
+constexpr std::size_t kOffUPlayerClawTargetValid         = 0x13618U;  // uint8_t aimed claw/ranged target in-range valid flag
+constexpr std::size_t kOffUPlayerAimRefinedFlag          = 0x1361BU;  // uint8_t 1 when cpObjCollision ray refined 0x7D30/0x7D40
+constexpr std::size_t kOffUPlayerGestureId               = 0x13CC0U;  // int32_t active/requested gesture or pose ID (-1 = none)
+constexpr std::size_t kOffUPlayerGestureSubFlag          = 0x13CCCU;  // uint8_t gesture/pose sub-variant flag (0x141734FF0)
+constexpr std::size_t kOffUPlayerCurGestureType          = 0x13EC8U;  // uint32_t current active gesture category (0x141932C80/FF0)
+
+constexpr std::size_t kOffPlMasterItemQueueState         = 0x1388U;   // int32_t auto-sheathe queue state (0=none, 1=item, 2=gesture)
+constexpr std::size_t kOffPlMasterQueuedGestureId        = 0x5EF8U;   // int32_t queued gesture ID for auto-sheathe state 2 (-1 = none)
+constexpr std::size_t kOffUPlayerCamera                  = 0x7690U;   // uMhCamera* CUnitRef
+constexpr std::size_t kOffPlMasterCamCtrl                = 0x1410U;   // cPlCameraController
+constexpr std::size_t kOffPlMasterCamRef                 = 0x46D0U;   // uMhCamera* CUnitRef on PlMaster
+constexpr std::size_t kOffPlCamCtrlDummyParent           = 0x1E68U;   // uDummyParent* CUnitRef relative to camCtrl
+constexpr std::size_t kOffPlCamCtrlActCtrl               = 0x1EC8U;   // cActionController relative to camCtrl (ctrl+0x32D8)
+constexpr std::size_t kOffPlCamCtrlMouseStart            = 0x3198U;   // stick/mouse delta block (+0x3198..+0x31BF) relative to camCtrl
+constexpr std::size_t kOffUMhCamEyePos                   = 0x150U;    // float[4]
+constexpr std::size_t kOffUMhCamTargetPos                = 0x170U;    // float[4]
+constexpr std::size_t kOffUMhCamOwnerPlayer              = 0x250U;    // uPlayer* CUnitRef
+constexpr std::size_t kOffUMhCamTargetPlayer             = 0x268U;    // uPlayer* CUnitRef
+constexpr std::size_t kOffUMhCamForward                  = 0x330U;    // float[4]
+constexpr std::size_t kOffUMhCamSmoothTarget             = 0x3B0U;    // float[4]
+constexpr std::size_t kOffUMhCamPitchDeg                 = 0x998U;    // float deg (positive looks DOWN)
+constexpr std::size_t kOffUMhCamYawDeg                   = 0x99CU;    // float deg (0=+Z, +90=+X)
+constexpr std::size_t kOffUMhCamForcePitchDeg            = 0xA08U;    // float deg
+constexpr std::size_t kOffUMhCamForceYawDeg              = 0xA0CU;    // float deg
+constexpr std::size_t kOffUMhCamForceReq                 = 0xA10U;    // uint8_t (1=force-sync in 0x141FA37E0)
+constexpr std::size_t kOffUMhCamObjColl                  = 0x1260U;   // cpObjCollision*
+constexpr std::size_t kOffUMhCamInterp                   = 0x1380U;   // cInterpolationParam
+constexpr std::size_t kOffUMhCamWorkPitchDeg             = 0x1530U;   // float deg
+constexpr std::size_t kOffUMhCamWorkYawDeg               = 0x1534U;   // float deg
+constexpr std::size_t kOffUMhCamAutoTerrainPitch         = 0x15E8U;   // uint8_t (0=disable auto terrain pitch drift)
+constexpr std::size_t kOffSMhCameraActive                = 0x58U;     // uMhCamera* active camera on sMhCamera
+
+constexpr std::size_t kSizeSkillEquipSlot                = 0x54U;     // 1 slot initialized by kRvaFnSkillEquipSlotCtor
+constexpr std::size_t kCountSkillEquipSlots              = 9U;        // 1 weapon + 6 armor/charm + 2 mantles
+constexpr std::size_t kSizeSkillEquipBuf                 = kCountSkillEquipSlots * kSizeSkillEquipSlot; // 0x2F4 bytes
+
+constexpr std::uint32_t kSkillIdWideRange                = 0x52U;    // Wide-Range skill ID
+constexpr std::uint32_t kSkillIdFatalisLegend            = 0xDEU;    // Fatalis Legend (4pc 200 HP/Stam) skill ID
+constexpr std::int32_t kAreaIdTrainingArea               = 0x1F8;    // st504 Training Area (infinite stamina)
+constexpr std::uint64_t kAllyFakeSteamId                 = 0x01100001DEADA11FULL;
+constexpr std::size_t   kPlMasterVftCloneCount           = 64U;
+
+// Typed engine function pointers
+struct ActionInfoPod {
+    std::int32_t actionSet;
+    std::int32_t actionId;
+};
+
+using FnSPlayerAllocSlot_t       = std::uint64_t(__fastcall*)(void* sPl, std::uint64_t id, std::uint64_t unk80, int32_t memberIdx);
+using FnSPlayerGetAvailableIdx_t = std::uint64_t(__fastcall*)(void* sPl, int32_t memberIdx, std::uint32_t session);
+using FnSPlayerSubmitTickets_t   = void(__fastcall*)(void* sPl, std::uint64_t id, void* createInfo, int32_t* outMask, void* unk);
+using FnSPlayerTicketsReady_t    = std::uint8_t(__fastcall*)(void* sPl, std::uint64_t id);
+using FnSPlayerGetSlotInfo_t     = void*(__fastcall*)(void* sPl, std::uint64_t id);
+using FnSPlayerRegisterPlayer_t  = std::uint64_t(__fastcall*)(void* sPl, void* pl, std::uint64_t id);
+using FnSPlayerRemoveSlot_t      = void(__fastcall*)(void* sPl, std::uint64_t id);
+using FnSPlayerRebuildList_t     = void(__fastcall*)(void* sPl);
+using FnSPlayerGetMainPlayer_t   = void*(__fastcall*)(void* sPl);
+using FnSPlayerIsMainPlayer_t    = std::uint8_t(__fastcall*)(void* sPl, void* pl);
+using FnSPlayerSetPosRot_t       = void(__fastcall*)(void* pl, const float* pos3, const float* quat4);
+
+using FnUPlayerAlloc_t           = void*(__fastcall*)(std::size_t size, std::uint32_t align);
+using FnUPlayerCtor_t            = void*(__fastcall*)(void* mem);
+using FnUPlayerWriteBack_t       = void(__fastcall*)(void* pl, void* createInfo);
+using FnUPlayerPostSetup_t       = void(__fastcall*)(void* pl, std::uint32_t p2, bool p3);
+
+using FnSMhUnitAddBottom_t       = void(__fastcall*)(void* sUnit, int32_t line, void* unit, std::uint32_t flags, std::uint8_t p5);
+using FnSMhUnitKill_t            = bool(__fastcall*)(void* sUnit, void* unit);
+using FnSMhRenderRemoveFilter_t  = void(__fastcall*)(void* sRender, void* filterUnit);
+
+using FnPlMasterAlloc_t          = void*(__fastcall*)(std::size_t size, std::uint32_t align);
+using FnPlMasterCtor_t           = void*(__fastcall*)(void* mem);
+using FnPlMasterSetPlayer_t      = void(__fastcall*)(void* ctrl, void* pl);
+using FnPlBaseInit_t             = void(__fastcall*)(void* ctrl);
+using FnPlMasterUpdateTimers_t   = void(__fastcall*)(void* ctrl);
+using FnPlMasterPostCmd_t        = void(__fastcall*)(void* ctrl);
+using FnPlMasterBasePostMove_t   = void(__fastcall*)(void* ctrl);
+using FnPlMasterBaseEndFrame_t   = void(__fastcall*)(void* ctrl);
+using FnPlBaseOnActionStart_t    = void(__fastcall*)(void* ctrl, const std::int32_t* action);
+using FnPlBaseOnActionEnd_t      = void(__fastcall*)(void* ctrl);
+using FnPlMasterDtor_t           = void*(__fastcall*)(void* ctrl, std::uint64_t flags);
+using FnCmdCtrlUpdate_t          = void(__fastcall*)(void* cmdCtrl);
+using FnCmdQuery_t               = std::uint8_t(__fastcall*)(void* cmdCtrl, std::uint32_t cmdId);
+using FnActionCtrlDoAction_t     = bool(__fastcall*)(void* actCtrl, const ActionInfoPod* action);
+using FnTransitionSyncCurrent_t  = void(__fastcall*)(void* transCtrl, void* actCtrl);
+using FnGetCurrentActionSet_t    = std::int32_t(__fastcall*)(void* pl, std::uint32_t layer);
+using FnUPlayerGetMotionInput_t  = void*(__fastcall*)(void* pl);
+using FnUPlayerGetWpType_t       = std::int32_t(__fastcall*)(void* pl);
+using FnUPlayerU8_t              = std::uint8_t(__fastcall*)(void* pl);
+using FnUPlayerU8U32_t           = std::uint8_t(__fastcall*)(void* pl, std::uint32_t arg);
+using FnUPlayerSetHp_t           = void(__fastcall*)(void* pl, float hp);
+using FnStatusMgrClearU8_t       = void(__fastcall*)(void* statusMgr, std::uint8_t flag);
+using FnSUserDataGetSave_t       = void*(__fastcall*)(void* sUserData);
+using FnItemGetPouchCount_t      = std::int32_t(__fastcall*)(std::uint32_t itemId, std::uint32_t mode);
+using FnItemIsInfinite_t         = std::uint8_t(__fastcall*)(std::uint32_t itemId);
+using FnVoidPtr_t                = void(__fastcall*)(void* obj);
+using FnWeaponGaugeUpdate_t      = void(__fastcall*)(void* gauge, float dt);
+
+using FnCollNodeGetAttackParam_t = void*(__fastcall*)(void* cNode);
+using FnCollCreateNodeFromIdx_t  = void(__fastcall*)(void* cpObjColl, std::uint32_t grp, std::uint32_t idx, std::uint8_t enable, std::uint8_t p5);
+using FnUHumanIsCrouchHurtbox_t  = std::uint8_t(__fastcall*)(void* pl, int32_t layer);
+using FnUHumanSetSpecialFlag_t   = void(__fastcall*)(void* pl, std::uint32_t flagId);
+using FnSlingerSetAmmo_t         = void(__fastcall*)(void* holder, std::uint32_t ammoId, std::uint32_t count, std::uint8_t uiFlag);
+using FnSlingerClearAmmo_t       = void(__fastcall*)(void* holder);
+using FnUEnemyIsDead_t           = std::uint8_t(__fastcall*)(void* enemy);
+using FnUEnemyWasCreatedByMe_t   = bool(__fastcall*)(void* enemy);
+using FnUPlayerTriggerHitstop_t  = void(__fastcall*)(void* pl, const void* hitstopParam);
+
+using FnSPlayerTick_t            = void(__fastcall*)(void* sPl);
+using FnUPlayerInit_t            = void(__fastcall*)(void* pl);
+using FnHitstopTrigger_t         = void(__fastcall*)(void* pl, void* hitInfo, int32_t mode);
+using FnEmDamageAuth_t           = std::uint64_t(__fastcall*)(void* dmgCheck, void* hitInfo, void** attackerPtr, void* outParam);
+using FnAStageFinalize_t         = void(__fastcall*)(void* aStage);
+using FnRequestGesture_t         = void(__fastcall*)(void* pl, std::uint32_t gestureId, std::uint8_t subFlag);
+using FnRequestItem_t            = void(__fastcall*)(void* ctrl, std::uint32_t itemId);
+using FnUPlayerResetState_t      = void(__fastcall*)(void* pl, std::uint8_t isInit);
+using FnSMhGuiSelectAmmo_t       = void(__fastcall*)(void* sGui, std::uint32_t ammoItemId);
+using FnPlMasterGetActiveMantle_t = std::int32_t(__fastcall*)(void* ctrl);
+using FnPlMasterRemoveMantle_t   = void(__fastcall*)(void* ctrl, std::int32_t mantleId);
+using FnAssassinListPopulate_t   = void(__fastcall*)(void* list, void* pl);
+using FnUPlayerHeal_t            = std::uint8_t(__fastcall*)(void* pl, float amount, std::uint8_t ceilFlag);
+using FnMountEmGetState_t        = std::int32_t(__fastcall*)(void* enemy, std::uint32_t partIdx);
+using FnMountEmGetType_t         = std::uint32_t(__fastcall*)(void* enemy);
+using FnGetCurrentActionFlags_t  = void*(__fastcall*)(void* unit, std::uint32_t layer);
+using FnCheckActionFlagInList_t  = std::uint8_t(__fastcall*)(void* actFlags, const void* list, std::uint32_t count);
+using FnStatusMgrMountStamMult_t = float(__fastcall*)(void* statusMgr);
+using FnStaminaDecrease_t        = void(__fastcall*)(void* stamMgr, float amount);
+using FnCmdApplyBuffered_t          = void(__fastcall*)(void* cmdCtrl, std::int32_t cmdId, std::int32_t off);
+using FnCmdUpdateButtonCmd_t        = void(__fastcall*)(void* cmdCtrl, std::uint32_t cmdId, std::uint32_t btnIdx, float holdCapSec, std::uint8_t p5);
+using FnGetPouchCountInner_t        = std::uint32_t(__fastcall*)(std::uint32_t itemId, std::int32_t mode);
+using FnModifyItemPouch_t           = std::int32_t(__fastcall*)(std::uint32_t itemId, std::int32_t delta, std::int32_t mode, std::uint64_t p4);
+using FnUserDataGetPouchSize_t      = std::uint32_t(__fastcall*)(void* save, std::int32_t pouchType);
+using FnUserDataGetPouchSlot_t      = void*(__fastcall*)(void* save, std::int32_t pouchType, std::uint32_t idx);
+using FnUnitOnMessage_t             = void(__fastcall*)(void* unit, void* msg);
+using FnSPlayerSetAreaSlot_t        = void(__fastcall*)(void* sPl, std::uint64_t steamId, std::int32_t areaVal);
+using FnSPlayerMarkSlotReset_t      = void(__fastcall*)(void* sPl, void* pl);
+using FnSendShellBreakableDmg_t     = void(__fastcall*)(void* enemy, void* shell, std::uint8_t dmg);
+using FnUPlayerConsumeItem_t        = void(__fastcall*)(void* pl, std::int32_t count);
+using FnUEnemyLifeRideReq_t         = void(__fastcall*)(void* enemy, void* pl);
+using FnSActBtnUnregister_t         = void(__fastcall*)(void* sActBtn, void* passiveObj);
+using FnItemGetMaxStack_t           = std::int32_t(__fastcall*)(std::uint32_t itemId);
+using FnUPlayerHasSkill_t           = std::uint8_t(__fastcall*)(void* pl, std::uint32_t skillId);
+using FnUPlayerGetSkillParamI32_t   = std::int32_t(__fastcall*)(void* pl, std::uint32_t skillId, std::uint32_t paramIdx, std::uint8_t p4);
+using FnFloatVoid_t                 = float(__fastcall*)();
+using FnFloatPtr_t                  = float(__fastcall*)(void* obj);
+using FnStamMgrResetHunger_t        = void(__fastcall*)(void* stamMgr, float ratio, std::uint8_t force);
+using FnWideRangeGetParam_t         = void(__fastcall*)(void* caster, std::uint32_t itemId, float* outRadius, float* outMult);
+using FnWideRangeCheckFlag_t        = std::uint8_t(__fastcall*)(void* caster, void* target, std::uint32_t flagId);
+using FnWideRangeCheckArea_t        = std::uint8_t(__fastcall*)(std::int32_t areaA, std::int32_t areaB, std::uint8_t sameAreaReq);
+using FnUPlayerUseHealingItem_t     = std::uint8_t(__fastcall*)(void* pl, std::uint32_t itemId, std::int32_t casterIdx, float mult, std::uint8_t* outWideEligible);
+using FnUPlayerGetIndexInSession_t  = std::int32_t(__fastcall*)(void* pl, std::uint32_t sessionMask);
+using FnSOtomoGetPalicoAt_t         = void*(__fastcall*)(void* sOtomo, std::uint32_t idx);
+using FnSOtomoWideRangeTailraider_t = void(__fastcall*)(void* sOtomo, std::uint32_t itemId, const float* pos3, float radius, float mult);
+using FnUOtomoGetOwner_t            = void**(__fastcall*)(void* otomo);
+using FnUOtomoGetAreaId_t           = std::int32_t(__fastcall*)(void* otomo);
+using FnUOtomoUseItem_t             = void(__fastcall*)(void* otomo, std::uint32_t itemId, float mult);
+using FnUPlayerConsumePouchItem_t   = void(__fastcall*)(void* pl, std::uint32_t itemId, std::int32_t count);
+using FnPadButtonUpdate_t           = void(__fastcall*)(void* padBtn, float deltaSec);
+using FnMonsterGetId_t              = std::int32_t(__fastcall*)(void* enemy);
+using FnLifeRideGetRider_t          = void*(__fastcall*)(void* lifeRideMgr);
+using FnLifeRideAttach_t            = void(__fastcall*)(void* lifeRideMgr, void* pl);
+using FnCBtnMsgSet_t                = void(__fastcall*)(void* cBtnMsg, const void* actBtnMsg);
+using FnTransPopMatch_t             = std::uint8_t(__fastcall*)(void* transObj, const void* actBtnMsg);
+using FnUAiEmGetParent_t            = void*(__fastcall*)(void* uAiEm);
+using FnUAiEmGetParentId_t          = std::uint32_t(__fastcall*)(void* uAiEm);
+using FnIsFlag11BMonster_t          = std::uint8_t(__fastcall*)(std::uint32_t monsterId);
+using FnMtAllocatorGet_t            = void*(__fastcall*)(const void* dti);
+using FnMtAllocatorFree_t           = void(__fastcall*)(void* allocator, void* ptr);
+using FnCanSprintCancel_t           = std::uint8_t(__fastcall*)(void* pl, void* cmdCtrl);
+using FnSetCharMdlFlagBit_t         = void(__fastcall*)(void* pl, std::uint32_t bit);
+using FnUPlayerResetWpSubState_t    = void(__fastcall*)(void* pl, std::uint32_t p2, std::uint32_t p3, std::uint8_t p4);
+using FnWeaponSetHubDisplay_t       = void(__fastcall*)(void* wp, std::uint8_t hubDisplay);
+using FnUPlayerLoadSlingerMdl_t     = void(__fastcall*)(void* pl, const void* slingerMdlArg);
+using FnStatusMgrSlingerCapBonus_t  = std::uint8_t(__fastcall*)(void* statusMgr, std::uint32_t slingerId);
+using FnSaveSetTutorialBit_t        = void(__fastcall*)(void* save, std::uint32_t bit);
+using FnSPlayerRegStickShell_t      = void(__fastcall*)(void* sPl, void* shell, std::uint64_t type, void* attachUnit,
+                                                        std::uint32_t p5, std::uint32_t p6, const void* mat, std::uint8_t p8);
+using FnUShellSetBombDetonate_t     = void(__fastcall*)(void* shell, std::uint32_t explIdx, std::uint64_t hitKind, void* hitSource);
+using FnCUnitRefGetMgr_t            = void*(__fastcall*)();
+using FnCUnitRefAssign_t            = void(__fastcall*)(void* csMgr, void* unit, void* refSlot);
+using FnUGuiCraftExecute_t          = void(__fastcall*)(void* uiCraft, std::int32_t count);
+using FnSMhNetworkSendPkt_t         = std::uint64_t(__fastcall*)(void* sNet, void* pkt, std::uint32_t session);
+using FnSPlayerEndStick_t           = void(__fastcall*)(void* sPl, void* shell, std::uint8_t flag);
+using FnSMhPadRumbleA_t             = void(__fastcall*)(void* sPad, std::uint32_t p2, std::uint32_t p3);
+using FnSMhPadRumbleB_t             = void(__fastcall*)(void* sPad, void* p2);
+using FnSMhGuiNotify_t              = void(__fastcall*)(void* sGui, std::int32_t notifyId, std::uint8_t p3);
+using FnSMhGuiPopup_t               = void(__fastcall*)(void* sGui, std::uint64_t p2, void* p3);
+using FnSMhGuiPopup2_t              = void(__fastcall*)(void* sGui, void* p2, void* p3, void* p4, std::uint8_t p5);
+using FnSMhGuiItemToast_t           = void(__fastcall*)(void* sGui, void* p2);
+using FnSScreenBlurSetAB_t          = void(__fastcall*)(void* blur, float p2, std::uint32_t p3);
+using FnSScreenBlurSetC_t           = void(__fastcall*)(void* blur, float p2, float p3, float p4, std::uint32_t p5, std::uint32_t p6);
+using FnSChatAutoShout_t            = void(__fastcall*)(void* sChat, std::uint32_t shoutId);
+using FnSChatShowMsg_t              = void(__fastcall*)(void* sChat, const char* msg, float p3, std::uint32_t p4, std::uint8_t p5);
+using FnSaveU32_t                   = void(__fastcall*)(void* save, std::uint32_t arg);
+using FnSQuestStatI32_t             = void(__fastcall*)(void* sQuest, std::int32_t arg);
+using FnHitInfoGetAugHitKind_t      = std::uint32_t(__fastcall*)(const void* hitInfo);
+
+// v0.4.0 Engine function typedefs
+using FnItemMakeGetEntry_t          = const void*(__fastcall*)(std::uint32_t recipeIdx);
+using FnItemMakeGetCount_t          = std::uint32_t(__fastcall*)();
+using FnAimRaySetRange_t            = void(__fastcall*)(void* aimRay, const void* rangeParam, std::uint32_t mode, std::uint8_t enable);
+using FnAimRaySetTargetHint_t       = std::uint8_t(__fastcall*)(void* aimRay, const float* hitPos3, std::uint8_t isMonster);
+using FnAimRayUpdate_t              = void(__fastcall*)(void* aimRay, float dt);
+using FnSlingerGetKind_t            = std::int32_t(__fastcall*)(void* slingerHolder, std::uint32_t idx);
+using FnBowgunSetSpecialAmmo_t      = void(__fastcall*)(void* wp, std::uint8_t enable);
+using FnWeaponU8U32_t               = std::uint8_t(__fastcall*)(void* wp, std::uint32_t idx);
+using FnBowCoatingIdxToItemId_t     = std::uint32_t(__fastcall*)(std::int32_t idx);
+using FnBowCoatingItemIdToIdx_t     = std::int32_t(__fastcall*)(std::uint32_t itemId);
+using FnVecToYawRad_t               = float(__fastcall*)(const float* vec3);
+using FnQuantizeAngle_t             = std::uint32_t(__fastcall*)(float deg);
+using FnDequantizeAngle_t           = float(__fastcall*)(std::uint32_t idx);
+using FnUAiEmGetTarget_t            = void*(__fastcall*)(void* uAiEm);
+using FnUAiEmSetTargetCombatState_t = std::uint8_t(__fastcall*)(void* uAiEm, void* pl, std::int32_t state);
+using FnSPlayerGetKitchenEffect_t   = void*(__fastcall*)(void* sPl, std::uint64_t steamId);
+using FnSPlayerApplyKitchenEffect_t = void(__fastcall*)(void* sPl, void* pl);
+using FnKitchenGetBonusI32_t        = std::int32_t(__fastcall*)(const void* kitchenEffect);
+using FnCreateInfoCopyFrom_t        = void*(__fastcall*)(void* dst, const void* src);
+using FnSafiComputeSetSkillId_t     = std::uint32_t(__fastcall*)(const void* cEquipWork);
+using FnLayeredArmorGetEntry_t      = const void*(__fastcall*)(std::uint32_t layeredId);
+using FnMantleIsPlus_t              = std::uint8_t(__fastcall*)(std::int32_t mantleId);
+using FnActionCtrlGetCurAction_t    = void*(__fastcall*)(void* actCtrl);
+using FnUModelGetMotion_t           = void*(__fastcall*)(void* model, std::uint32_t layer);
+using FnWeaponGetSharpnessMax_t     = std::int32_t(__fastcall*)(void* wp);
+using FnWeaponGetSharpnessLevel_t   = std::uint32_t(__fastcall*)(void* wp);
+using FnPlMasterGetMantleMaxTime_t  = float(__fastcall*)(void* ctrl, std::int32_t mantleId);
+using FnUEnemyIsConditionActive_t   = std::uint8_t(__fastcall*)(void* enemy, std::int32_t condId);
+using FnCanBypassMsg3_t             = std::uint8_t(__fastcall*)(void* pl, const void* actBtnMsg3);
+using FnModoridamaUpdate_t          = std::uint8_t(__fastcall*)(void* act);
+using FnAreaGetCampSpawn_t          = void*(__fastcall*)(void* sArea, std::uint32_t campIdx);
+using FnSessionToCampSlot_t         = std::int32_t(__fastcall*)(std::int32_t memberIdx);
+
+// v0.4.1 Engine function typedefs (st504 Bugs 2/3/4)
+using FnActGestureEval_t            = std::int32_t(__fastcall*)(void* transObj);
+using FnMotionInputGetKey_t         = std::uint8_t(__fastcall*)(void* motionInput, std::uint32_t key);
+using FnGestureGetEntry_t           = const void*(__fastcall*)(std::uint32_t gestureId);
+using FnGetCurrentAction_t          = const ActionInfoPod*(__fastcall*)(void* unit, std::uint32_t layer);
+using FnUPlayerGetAimTargetPos_t    = const float*(__fastcall*)(const void* pl);
+using FnSMhUnitGetGroup_t           = void*(__fastcall*)(void* sUnit, std::uint32_t groupIdx);
+using FnSkillEquipSlotCtor_t        = void*(__fastcall*)(void* slot0x54);
+using FnUPlayerBuildSkillEquip_t    = void(__fastcall*)(const void* pl, void* outEquipBuf);
+using FnPlSkillCtrlRebuild_t        = void(__fastcall*)(void* skillCtrl, const void* equipBuf);
+using FnSMhUnitNewUnit_t            = void*(__fastcall*)(void* sUnit, const void* dti);
+using FnPlCamCtrlGetHubIdx_t        = std::int8_t(__fastcall*)(void* camCtrl, std::uint8_t flag);
+using FnPlCamCtrlInit_t             = void(__fastcall*)(void* camCtrl, void* plMaster, void* uPlayer, void* uMhCam, void* cmdCtrl);
+using FnCamInterpUpdate_t           = void(__fastcall*)(void* camInterp, std::uint8_t isInit);
+using FnUPlayerAttachCamera_t       = void(__fastcall*)(void* uPlayer, void* uMhCam);
+using FnUMhCamApplyViewPreset_t     = void(__fastcall*)(void* uMhCam, std::uint32_t presetIdx);
+using FnCCamShakeMgrStop_t          = void(__fastcall*)(void* shakeMgr, std::int32_t idx);
+using FnPlCamCtrlReadMouseDelta_t   = float*(__fastcall*)(void* camCtrl, float* outVec2);
+using FnSMhCamAddShake_t            = std::uint32_t(__fastcall*)(void* sMhCam, const void* param, const float* pos);
+
+// Low-level memory & engine lookup helpers
+template <typename T>
+inline T& RefAt(void* base, std::size_t off) {
+    return *reinterpret_cast<T*>(reinterpret_cast<std::uint8_t*>(base) + off);
+}
+
+template <typename T>
+inline const T& CRefAt(const void* base, std::size_t off) {
+    return *reinterpret_cast<const T*>(reinterpret_cast<const std::uint8_t*>(base) + off);
+}
+
+inline void* ReadGlobalPtr(std::uintptr_t base, std::uintptr_t rva) {
+    if (!base) return nullptr;
+    return *reinterpret_cast<void* const*>(base + rva);
+}
+
+template <typename Fn>
+inline Fn EngineFn(std::uintptr_t base, std::uintptr_t rva) {
+    return reinterpret_cast<Fn>(base + rva);
+}
+
+inline bool IsUnitLive(const void* unit) {
+    if (!unit) return false;
+    return (CRefAt<std::uint8_t>(unit, kOffUnitFlags) & 0x0EU) != 0;
+}
+
+inline std::int32_t GetCurrentAreaId(std::uintptr_t base) {
+    void* area = ReadGlobalPtr(base, kRvaGlobalSMhArea);
+    if (!area) return -1;
+    return CRefAt<std::int32_t>(area, kOffSMhAreaAreaId);
+}
+
+inline std::uint32_t GetEventDemoState(std::uintptr_t base) {
+    void* demo = ReadGlobalPtr(base, kRvaGlobalSEventDemo);
+    if (!demo) return 0U;
+    return CRefAt<std::uint32_t>(demo, 0x58U);
+}
+
+// Safely look up a registered uPlayer* in sPlayer's 24-slot table without dereferencing pl.
+inline void* FindRegisteredPlayerBySteamId(const void* sPl, std::uint64_t steamId) {
+    if (!sPl) return nullptr;
+    for (std::size_t i = 0; i < 24U; ++i) {
+        const auto* slot = reinterpret_cast<const std::uint8_t*>(sPl) + 0x50U + i * 0x740U;
+        if (CRefAt<std::int32_t>(slot, 0U) >= 0 || CRefAt<std::int32_t>(slot, 4U) >= 0) {
+            if (CRefAt<std::uint64_t>(slot - 8, 0U) == steamId) {
+                return CRefAt<void*>(slot, 8U);
+            }
+        }
+    }
+    return nullptr;
+}
+
+} // namespace mhw_ally
