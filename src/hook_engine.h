@@ -72,6 +72,9 @@ bool InstallDirectReplaceHook(InlineHook& h, const char* name, std::uintptr_t si
                               const std::uint8_t* expected, std::size_t verify_len,
                               void* detour);
 
+bool InstallRelativeCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                             const std::uint8_t* expected, std::size_t verify_len, void* detour);
+
 // Returns true if the site was cleanly restored (or was never installed).
 // Returns false if another plugin chained on top of this hook (bypassed via relay) or
 // restore failed; callers must keep HookArena mapped whenever any RemoveHook returns false.

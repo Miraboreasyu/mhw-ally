@@ -19,7 +19,6 @@
 namespace mhw_ally {
 namespace {
 
-std::atomic<void*>               g_orig_plmaster_dtor{nullptr};
 std::atomic<FnRequestItem_t>     g_orig_request_item{nullptr};
 std::atomic<FnRequestGesture_t>  g_orig_request_gesture{nullptr};
 void InvokeOrigRequestItem(void* ctrl, std::uint32_t itemId) {
@@ -2409,25 +2408,12 @@ void DestroyPlMasterWithSTimeGuard(void* ctrl) {
     reinterpret_cast<FnPlMasterDtor_t>(vft[0])(ctrl, 1ULL);
 }
 
-void SetOrigPlMasterDtor(void* fn) {
-    if (!fn) return; // Never wipe once cached; older despawned units in sMhUnit queue still need it.
-    g_orig_plmaster_dtor.store(fn, std::memory_order_release);
-}
-
 void SetOrigRequestItemFn(FnRequestItem_t fn) {
     g_orig_request_item.store(fn, std::memory_order_release);
 }
 
 void SetOrigRequestGestureFn(FnRequestGesture_t fn) {
     g_orig_request_gesture.store(fn, std::memory_order_release);
-}
-
-void* __fastcall Detour_AllyPlMasterDtor(void* ctrl, std::uint64_t flags) {
-    if (ctrl) g_players.ClearPendingDtor(ctrl);
-    void* origFn = g_orig_plmaster_dtor.load(std::memory_order_acquire);
-    if (!origFn) return ctrl;
-    STimeSuppressScope guard;
-    return reinterpret_cast<FnPlMasterDtor_t>(origFn)(ctrl, flags);
 }
 
 static AllyFrameInput BuildAllyFrameInput(LocalPlayerContext& ctx, void* ctrl, void* ally,

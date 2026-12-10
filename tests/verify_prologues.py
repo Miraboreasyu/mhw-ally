@@ -41,8 +41,15 @@ CALLER_TABLES_H = os.path.join(SRC_DIR, "caller_tables.h")
 GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
 
 # (display_name, rva, expected_bytes, hook_kind)
-# 146 hooks: 124 Trampoline and 22 DirectReplace.
+# 153 hooks: 129 Trampoline, 22 DirectReplace, and 2 RelativeCall.
 PROLOGUES = [
+    ("uWp02::move", 0x211F780, bytes.fromhex("4C 8B DC 57 48 83 EC 60 48 8B 81 B0 09 00 00"), "Trampoline"),
+    ("uWp10Insect::move (outer)", 0x213CA40, bytes.fromhex("40 57 48 81 EC 90 00 00 00 8B 91 48 0A 00 00"), "Trampoline"),
+    ("uHumanClaw::init", 0x0AD8FD0, bytes.fromhex("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20"), "Trampoline"),
+    ("uHumanClaw::move", 0x0AD9BC0, bytes.fromhex("40 53 57 48 83 EC 28 48 8B 91 30 18 00 00"), "Trampoline"),
+    ("uShellAskill016Dodge::onMessage", 0x2077A30, bytes.fromhex("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20"), "Trampoline"),
+    ("PlMaster::updateAimEffect camera fade", 0x11A6AB2, bytes.fromhex("E8 99 02 00 00"), "RelativeCall"),
+    ("PlMaster::updateAimEffect cross-player fade", 0x11A6CDF, bytes.fromhex("E8 FC 8E 0F 00"), "RelativeCall"),
     ("uWp12::updateScopeZoom", 0x21474E0, bytes.fromhex("48 89 5C 24 10 57 48 83 EC 70 8B 81 38 28 00 00"), "Trampoline"),
     ("cpObjCollision::getCollNode", 0x12DC780, bytes.fromhex("40 53 48 83 EC 20 8B C2 48 8D 1C C1 48 8B 8B D0 00 00 00"), "Trampoline"),
     ("cPlCameraController::move", 0x12A0530, bytes.fromhex("4C 8B DC 55 56 49 8D 6B B8 48 81 EC 38 01 00 00"), "Trampoline"),
@@ -398,7 +405,7 @@ PROLOGUES = [
         "Trampoline",
     ),
     (
-        "uWp02_03::move",
+        "uWp01::move",
         0x211E3A0,
         bytes([0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x8B, 0x91, 0xB0, 0x09, 0x00, 0x00, 0x48, 0x8B, 0xD9]),
         "Trampoline",
@@ -813,9 +820,11 @@ PROLOGUES = [
     ),
 ]
 
-# Vtable-only methods verified in Ghidra 12.2 + text_1523.bin (preceded by INT3 0xCC padding)
-# that are not listed in the static mhw.db functions table.
+# Vtable-only methods missing from the static mhw.db functions table.
 VTABLE_ONLY_HOOK_RVAS = {
+    0x211F780,
+    0x213CA40,
+    0x0AD9BC0,
     0x24233B0,  # uNewDofFilter::draw
     0x2481900,  # uRadialBlurFilter::draw
     0x1C27A40,  # uDepthColorFilter::draw
@@ -824,8 +833,19 @@ VTABLE_ONLY_HOOK_RVAS = {
     0x1FA11A0,  # uMhCamera::move
 }
 
-# 193 engine call targets from engine_1523.h.
+# (containing function, original call target) for each RelativeCall hook.
+RELATIVE_CALL_TARGETS = {
+    0x11A6AB2: (0x11A6AA0, 0x11A6D50),
+    0x11A6CDF: (0x11A6AA0, 0x129FBE0),
+}
+
+# 198 engine call targets from engine_1523.h.
 CALL_TARGETS = [
+    ("cResource::addRef", 0x2216E40),
+    ("cResource::release", 0x22174D0),
+    ("PlMaster::updateAimFade", 0x11A6D50),
+    ("cPlCameraController::isAimView", 0x129FBE0),
+    ("StickShellListAdd", 0x0CE1EF0),
     ("uAnimal036::score", 0x1BF2110),
     ("cSystem::unlock", 0x0246100),
     ("cCameraInterp::setWpTable", 0x136EB90),
@@ -1099,7 +1119,7 @@ def parse_hook_installations(hooks_text: str) -> list[dict[str, str]]:
     body = extract_function_body(hooks_text, r"bool\s+InstallAllHooks\s*\(\s*\)\s*\{")
     installs: list[dict[str, str]] = []
     call_re = re.compile(
-        r"Install(Trampoline|DirectReplace)Hook\s*\((.*?)\)\s*;",
+        r"Install(Trampoline|DirectReplace|RelativeCall)Hook\s*\((.*?)\)\s*;",
         re.DOTALL,
     )
     for m in call_re.finditer(body):
@@ -1142,6 +1162,12 @@ def verify_e8_call(data: bytes, ret_rva: int, target_rva: int) -> tuple[bool, st
 
 def verify_prologue_safety(name: str, rva: int, exp: bytes, kind: str, data: bytes) -> tuple[bool, str]:
     n = len(exp)
+    if kind == "RelativeCall":
+        if n != 5 or rva not in RELATIVE_CALL_TARGETS:
+            return False, "RelativeCall must identify an audited 5-byte E8 site"
+        _, target = RELATIVE_CALL_TARGETS[rva]
+        ok, error = verify_e8_call(data, rva + n, target)
+        return ok, f"RelativeCall (exact E8 -> 0x{target:07X})" if ok else error
     if kind == "DirectReplace":
         if not (1 <= n <= MAX_ORIG_BYTES):
             return False, f"DirectReplace verify_len={n} outside [1, {MAX_ORIG_BYTES}]"
@@ -1245,11 +1271,21 @@ def verify_optional_mhw_db(text_bin_path: str, data: bytes) -> bool:
         hook_bad = 0
         for name, rva, exp, kind in PROLOGUES:
             va = IMAGE_BASE + rva
+            if kind == "RelativeCall":
+                fn_rva, _ = RELATIVE_CALL_TARGETS[rva]
+                row = cur.execute("SELECT end FROM functions WHERE addr = ?", (IMAGE_BASE + fn_rva,)).fetchone()
+                if row and fn_rva < rva and va + len(exp) - 1 <= row[0]:
+                    continue
+                print(f"[FAIL] mhw.db: Hook {name} RVA=0x{rva:07X} is outside its audited function")
+                hook_bad += 1
+                ok = False
+                continue
             row = cur.execute("SELECT size FROM functions WHERE addr = ?", (va,)).fetchone()
             if not row:
                 if rva in VTABLE_ONLY_HOOK_RVAS:
                     off = (IMAGE_BASE + rva) - TEXT_VA
-                    if off >= 1 and data[off - 1] == 0xCC and (rva & 0xF) == 0:
+                    preceding = 0xC3 if rva == 0x0AD9BC0 else 0xCC
+                    if off >= 1 and data[off - 1] == preceding and (rva & 0xF) == 0:
                         continue
                 print(f"[FAIL] mhw.db: Hook {name} RVA=0x{rva:07X} is NOT an exact function start")
                 hook_bad += 1
@@ -1495,9 +1531,10 @@ def main() -> int:
         )
 
     # 8. Verify caller_tables.h E8 return-RVA tables and zero Deny/ExternalAllow overlap
-    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyNullHmCtrlRetRvas", 116, 0x19A5610) and ok
-    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyDenyIsMainRetRvas", 119, 0x1B42DA0) and ok
-    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyExternalAllowIsMainRetRvas", 19, 0x1B42DA0) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyNullHmCtrlRetRvas", 113, 0x19A5610) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyDenyIsMainRetRvas", 120, 0x1B42DA0) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyExternalAllowIsMainRetRvas", 20, 0x1B42DA0) and ok
+    ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kViewFocusIsMainPlayerRetRvas", 3, 0x1B42DA0) and ok
     ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kViewFocusGetMainPlayerRetRvas", 6, 0x1B42010) and ok
     ok = verify_ret_rva_table(data, tables_text, CALLER_TABLES_H, "kAllyCtrlSaveRetRvas", 30, 0x1B8DBB0) and ok
     deny_rvas = parse_u32_array(tables_text, "kAllyDenyIsMainRetRvas", CALLER_TABLES_H)

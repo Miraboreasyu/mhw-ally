@@ -18,13 +18,13 @@ constexpr bool IsStrictlySortedU32(const std::uint32_t* arr, std::size_t n) {
     return true;
 }
 
-// 116 exact return-address RVAs (`call 0x1419A5610 + 5`) where uPlayer::getHmControllerIfMainPlayer
+// 113 exact return-address RVAs (`call 0x1419A5610 + 5`) where uPlayer::getHmControllerIfMainPlayer
 // MUST return nullptr for g_ally.player:
 //  - Pure-camera cPlCameraController (+0x1410) & camera cActionController (+0x32D8) callers
 //    are now unblocked because Ally owns a live off-screen uMhCamera + initialized cPlCameraController.
 //  - Isolates global filter/pad updates, CL_player vignette/lights, controller rumble, sMhGUI/sChat/sQuest/save,
 //    Yokuryu/hub cam, global sMhCamera/sMhCamera-dependent helpers (0x10A923DU, 0x2034DF2U, 0x2038346U,
-//    0x2041C69U, 0x2041EBDU), reticle/fade (0x203C119U), bowgun init, DAT_14500DF70 writes, and net packets.
+//    0x2041C69U, 0x2041EBDU), DAT_14500DF70 writes, and net packets.
 constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x0283C82U, // fn 0x0283C50: UI/stage helper
     0x0286299U, // fn 0x0286270: sMhGUI area helper
@@ -121,13 +121,11 @@ constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x20380E3U, // fn 0x2037B50: uPlayer::init light 0x11a0dd0
     0x2038346U, // fn 0x2038330: skips PlMaster::vft[22] -> null *(ctrl+0x13d8) & sMhCamera
     0x2039AEEU, // fn 0x20397F0: uPlayer UI/pad
-    0x203C119U, // fn 0x203C0E0: aim broadcast 0x11a6aa0
     0x203EAEBU, // fn 0x203EAB0: hub 0x11947a0
     0x203F69EU, // fn 0x203F5F0: hub 0x11947a0
     0x2041C69U, // fn 0x2041C60: reads global sMhCamera
     0x2041EBDU, // fn 0x2041EB0: reads global sMhCamera
     0x2042355U, // fn 0x2042140: uPlayer UI/net/pad
-    0x2042C68U, // fn 0x2042140: uPlayer UI/net/pad
     0x2042D50U, // fn 0x2042140: uPlayer UI/net/pad
     0x2042E37U, // fn 0x2042140: uPlayer UI/net/pad
     0x2042E93U, // fn 0x2042140: uPlayer UI/net/pad
@@ -141,31 +139,36 @@ constexpr std::uint32_t kAllyNullHmCtrlRetRvas[] = {
     0x2127FACU, // fn 0x2127D50: HH bubble net packet 0x11a01d0
     0x21283D9U, // fn 0x21280C0: HH song net packet 0x11a0350
     0x212E4B6U, // fn 0x212DED0: GL WSB net packet 0x11a03f0
-    0x214D2A1U, // fn 0x214D270: uWpGun::init
 };
 static_assert(IsStrictlySortedU32(kAllyNullHmCtrlRetRvas, std::size(kAllyNullHmCtrlRetRvas)),
               "kAllyNullHmCtrlRetRvas must be strictly sorted");
 
-// 19 exact return-address RVAs (`call 0x141B42DA0 + 5`) where `sPlayer::isMainPlayer(sPl, ally)`
+// 20 exact return-address RVAs (`call 0x141B42DA0 + 5`) where `sPlayer::isMainPlayer(sPl, ally)`
 // MUST return 1 even OUTSIDE AllyExecContext (e.g., monster/cloud/shell collision hits triggered
-// from non-ally unit ticks, and uWp12::move's scope update).
+// from non-ally unit ticks, uWp12::move's scope update, and uWp13::move's Wyvernblast recharge).
 constexpr std::uint32_t kAllyExternalAllowIsMainRetRvas[] = {
     0x04C6086U, 0x04D3413U, 0x1C38EE6U, 0x1CFC8D9U, 0x20864DBU,
     0x2097377U, 0x20976EEU, 0x20977FEU, 0x20995B5U, 0x20E5B62U,
     0x20E5C65U, 0x20EB3F9U, 0x20EFAE2U, 0x20FE521U, 0x20FE565U,
-    0x20FE664U, 0x2104121U, 0x2116371U, 0x21467F6U,
+    0x20FE664U, 0x2104121U, 0x2116371U, 0x21467F6U, 0x2148838U,
 };
 static_assert(IsStrictlySortedU32(kAllyExternalAllowIsMainRetRvas, std::size(kAllyExternalAllowIsMainRetRvas)),
               "kAllyExternalAllowIsMainRetRvas must be strictly sorted");
 
-// 119 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
+constexpr std::uint32_t kViewFocusIsMainPlayerRetRvas[] = {
+    0x0AD9BF8U, 0x211FEEBU, 0x213CAF7U,
+};
+static_assert(IsStrictlySortedU32(kViewFocusIsMainPlayerRetRvas, std::size(kViewFocusIsMainPlayerRetRvas)),
+              "kViewFocusIsMainPlayerRetRvas must be strictly sorted");
+
+// 120 exact return-address RVAs (`call 0x141B42DA0 + 5`) audited to ALWAYS return 0 for ally
 // even inside AllyExecContext (PlMaster::postCmd double-cmdCtrl::update guard 0x118E3C0U,
 // host camera, unguarded lights/BGM/vignette/filters, sTime/sActBtn/sScene/unguarded global writes,
 // uPlayer::init/postCreateSetup, hub/tent/NPC UI, direct host pad/save reads,
 // Camp Wingdrake Yokuryu fade/cam/GUI/rumble, Wedge Beetle HUD, Farcaster fade/GUI, and hitstop rumble).
 constexpr std::uint32_t kAllyDenyIsMainRetRvas[] = {
     0x0EED032U, 0x0EED387U, 0x0EEF629U, 0x0EEF8A9U, 0x0EF5B59U,
-    0x118E3C0U, 0x1190D42U, 0x11A6D21U, 0x11B2B6CU, 0x11B2F61U,
+    0x118E3C0U, 0x118E9C2U, 0x1190D42U, 0x11A6D21U, 0x11B2B6CU, 0x11B2F61U,
     0x11B301AU, 0x11B3792U, 0x12190E0U, 0x121EE51U, 0x12597CAU,
     0x1259899U, 0x1259F16U, 0x125A050U, 0x125A1E5U,
     0x125A23EU, 0x125A27DU, 0x125A374U, 0x125A3B5U, 0x125A507U,

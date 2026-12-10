@@ -468,15 +468,19 @@ bool LocalPlayerRegistry::IsSyntheticSteamId(std::uint64_t id) const noexcept {
     return id >= kAllyFakeSteamId && id - kAllyFakeSteamId < kMaxLocalPlayers - 1U;
 }
 
-void LocalPlayerRegistry::ClearPendingDtor(void* ctrl) noexcept {
-    ForEachAlly([&](LocalPlayerContext& ctx) {
+PendingDtorPair* LocalPlayerRegistry::BeginPendingDtor(void* ctrl) noexcept {
+    for (std::size_t slot = kPrimaryAllySlotId; slot < kMaxLocalPlayers; ++slot) {
+        auto& ctx = contexts_[slot];
         for (auto& pair : ctx.identity.pending_dtors) {
-            if (pair.ctrl.load(std::memory_order_acquire) == ctrl) {
-                pair.ctrl.store(nullptr, std::memory_order_release);
-                pair.pl.store(nullptr, std::memory_order_release);
+            if (pair.ctrl.load(std::memory_order_acquire) == ctrl &&
+                pair.pl.exchange(nullptr, std::memory_order_acq_rel)) {
+                void* activeCtrl = ctrl;
+                ctx.identity.ctrl.compare_exchange_strong(activeCtrl, nullptr, std::memory_order_acq_rel);
+                return &pair;
             }
         }
-    });
+    }
+    return nullptr;
 }
 
 bool LocalPlayerRegistry::AnyActiveAlly() const noexcept {

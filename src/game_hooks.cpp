@@ -260,6 +260,23 @@ constexpr std::uint8_t kPrologueSActBtnUnregister[17] = {
 constexpr std::uint8_t kPrologueSPlayerRegStickShell[14] = {
     0x48, 0x89, 0x5C, 0x24, 0x20, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57
 };
+constexpr std::uint8_t kPrologueUShellAskill016DodgeOnMessage[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueUWp02Move[15] = {
+    0x4C, 0x8B, 0xDC, 0x57, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x8B, 0x81, 0xB0, 0x09, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueUWp10InsectOuterMove[15] = {
+    0x40, 0x57, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00, 0x8B, 0x91, 0x48, 0x0A, 0x00, 0x00
+};
+constexpr std::uint8_t kPrologueUHumanClawInit[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20
+};
+constexpr std::uint8_t kPrologueUHumanClawMove[14] = {
+    0x40, 0x53, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x91, 0x30, 0x18, 0x00, 0x00
+};
+constexpr std::uint8_t kProloguePlMasterAimFadeCall[5] = {0xE8, 0x99, 0x02, 0x00, 0x00};
+constexpr std::uint8_t kProloguePlMasterAimIsViewCall[5] = {0xE8, 0xFC, 0x8E, 0x0F, 0x00};
 constexpr std::uint8_t kPrologueSaveSetTutorialBit[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20
 };
@@ -533,6 +550,13 @@ InlineHook g_hk_save_set_tutorial_bit;
 InlineHook g_hk_ushell_setbomb_detonate;
 InlineHook g_hk_uwp00_01_move;
 InlineHook g_hk_uwp02_03_move;
+InlineHook g_hk_uwp02_move;
+InlineHook g_hk_uwp10_insect_outer_move;
+InlineHook g_hk_uhuman_claw_init;
+InlineHook g_hk_uhuman_claw_move;
+InlineHook g_hk_ushell_dodge_on_message;
+InlineHook g_hk_plmaster_aim_fade_call;
+InlineHook g_hk_plmaster_aim_is_view_call;
 InlineHook g_hk_uwp08_move;
 InlineHook g_hk_uwp04_move;
 InlineHook g_hk_uwp05_move;
@@ -608,6 +632,7 @@ FnVoidPtr_t               g_orig_uplayer_move                = nullptr;
 FnVoidPtr_t               g_orig_uplayer_late_move           = nullptr;
 FnUnitOnMessage_t         g_orig_uplayer_on_message          = nullptr;
 FnUnitOnMessage_t         g_orig_ushell_base_on_message      = nullptr;
+FnUnitOnMessage_t         g_orig_ushell_dodge_on_message     = nullptr;
 FnUGuiCraftExecute_t      g_orig_ugui_craft_execute          = nullptr;
 FnHitstopTrigger_t        g_orig_hitstop                     = nullptr;
 FnEmDamageAuth_t          g_orig_em_dmg_auth                 = nullptr;
@@ -648,6 +673,10 @@ FnSaveSetTutorialBit_t    g_orig_save_set_tutorial_bit       = nullptr;
 FnUShellSetBombDetonate_t g_orig_ushell_setbomb_detonate     = nullptr;
 FnVoidPtr_t               g_orig_uwp00_01_move               = nullptr;
 FnVoidPtr_t               g_orig_uwp02_03_move               = nullptr;
+FnVoidPtr_t               g_orig_uwp02_move                  = nullptr;
+FnVoidPtr_t               g_orig_uwp10_insect_outer_move     = nullptr;
+FnVoidPtr_t               g_orig_uhuman_claw_init            = nullptr;
+FnVoidPtr_t               g_orig_uhuman_claw_move            = nullptr;
 FnVoidPtr_t               g_orig_uwp08_move                  = nullptr;
 FnVoidPtr_t               g_orig_uwp04_move                  = nullptr;
 FnVoidPtr_t               g_orig_uwp05_move                  = nullptr;
@@ -808,22 +837,36 @@ bool IsHostOnlyItemId(std::uint32_t itemId) {
 
 void __fastcall Detour_SPlayerTick(void* sPl) {
     DetourActiveGuard guard;
+    if (g_shutting_down.load(std::memory_order_acquire)) {
+        g_orig_splayer_tick(sPl);
+        return;
+    }
+    g_game_main_tid.store(GetCurrentThreadId(), std::memory_order_release);
     if (sPl) {
         void* mainPl = GetHostMainPlayer(sPl);
         void* mainCtrl = mainPl ? CRefAt<void*>(mainPl, kOffUPlayerHmCtrl) : nullptr;
         void* mainCam = mainPl ? CRefAt<void*>(mainPl, kOffUPlayerCamera) : nullptr;
         g_players.SyncHostHandles(mainPl, mainCtrl, mainCam);
-        TickAllyLifecyclePre(sPl);
+        if (g_retiring_for_unload.load(std::memory_order_acquire)) {
+            DespawnAllAlliesMainThread("shutdown");
+        } else {
+            TickAllyLifecyclePre(sPl);
+        }
     }
     g_orig_splayer_tick(sPl);
     if (sPl) {
         TickAllyLifecyclePost(sPl);
+    }
+    if (!g_shutting_down.load(std::memory_order_acquire)) {
+        g_game_tick_seq.fetch_add(1, std::memory_order_release);
     }
 }
 
 void __fastcall Detour_UPlayerInit(void* pl) {
     DetourActiveGuard guard;
     g_orig_uplayer_init(pl);
+    if (g_retiring_for_unload.load(std::memory_order_acquire) ||
+        g_shutting_down.load(std::memory_order_acquire)) return;
     if (auto* ctx = g_players.FindAllyByPlayer(pl)) UpgradeAllyToPlMaster(*ctx, pl);
 }
 
@@ -993,6 +1036,13 @@ void __fastcall Detour_UShellBaseOnMessage(void* shell, void* msg) {
     g_orig_ushell_base_on_message(shell, msg);
 }
 
+void __fastcall Detour_UShellAskill016DodgeOnMessage(void* shell, void* msg) {
+    DetourActiveGuard guard;
+    void* owner = shell ? CRefAt<void*>(shell, kOffUShellOwnerPlayer) : nullptr;
+    SimContextScope execScope(g_players.FindAllyByPlayer(owner));
+    g_orig_ushell_dodge_on_message(shell, msg);
+}
+
 void __fastcall Detour_UGuiCraftExecute(void* uiCraft, std::int32_t count) {
     DetourActiveGuard guard;
     const std::uint8_t canCraft = uiCraft ? CRefAt<std::uint8_t>(uiCraft, 0x2B7DU) : 0U;
@@ -1115,6 +1165,20 @@ void* __fastcall Detour_GetHmControllerIfMainPlayer(void* pl) {
 
 void* ResolveViewFocusPlayer(void* excludingPl = nullptr);
 
+void __fastcall Detour_PlMasterAimFadeCall(void* ctrl) {
+    DetourActiveGuard guard;
+    if (CRefAt<void*>(ctrl, kOffPlMasterParentPtr) != ResolveViewFocusPlayer()) return;
+    EngineFn<FnVoidPtr_t>(g_base, kRvaFnPlMasterUpdateAimFade)(ctrl);
+}
+
+std::uint8_t __fastcall Detour_PlMasterAimIsViewCall(void* camCtrl) {
+    DetourActiveGuard guard;
+    const auto* ctrl = static_cast<const std::uint8_t*>(camCtrl) - kOffPlMasterCamCtrl;
+    void* owner = CRefAt<void*>(ctrl, kOffPlMasterParentPtr);
+    if (g_players.FindAllyByPlayer(owner) || owner != ResolveViewFocusPlayer()) return 0U;
+    return EngineFn<FnUPlayerU8_t>(g_base, kRvaFnPlCamCtrlIsAimView)(camCtrl);
+}
+
 void* __fastcall Detour_SPlayerGetMainPlayer(void* sPl) {
     DetourActiveGuard guard;
     if (auto* slot = CurrentAllyContext(); sPl && slot && slot->IsActive()) {
@@ -1136,6 +1200,9 @@ std::uint8_t __fastcall Detour_SPlayerIsMainPlayer(void* sPl, void* pl) {
     if (!pl || !sPl) return 0U;
     const std::uintptr_t callerRva =
         reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - g_base;
+    if (ContainsSortedRetRva(kViewFocusIsMainPlayerRetRvas, callerRva)) {
+        return pl == ResolveViewFocusPlayer() ? 1U : 0U;
+    }
     auto* ctx = g_players.FindAllyByPlayer(pl);
     if (callerRva == 0x20864DBU) {
         SetShellDamageSourceContext(ctx);
@@ -1522,6 +1589,24 @@ void __fastcall Detour_UWp02_03Move(void* wp) {
     g_orig_uwp02_03_move(wp);
 }
 
+void __fastcall Detour_UWp02Move(void* wp) {
+    DetourActiveGuard guard;
+    SimContextScope execScope(g_players.FindAllyByWeapon(wp));
+    g_orig_uwp02_move(wp);
+}
+
+void __fastcall Detour_UHumanClawInit(void* claw) {
+    DetourActiveGuard guard;
+    SimContextScope execScope(g_players.FindAllyByPlayer(CRefAt<void*>(claw, kOffHumanClawOwnerPlayer)));
+    g_orig_uhuman_claw_init(claw);
+}
+
+void __fastcall Detour_UHumanClawMove(void* claw) {
+    DetourActiveGuard guard;
+    SimContextScope execScope(g_players.FindAllyByPlayer(CRefAt<void*>(claw, kOffHumanClawOwnerPlayer)));
+    g_orig_uhuman_claw_move(claw);
+}
+
 void __fastcall Detour_UWp08Move(void* wp) {
     DetourActiveGuard guard;
     SimContextScope execScope(g_players.FindAllyByWeapon(wp));
@@ -1574,6 +1659,12 @@ void __fastcall Detour_UWp10InsectMove(void* insect) {
     DetourActiveGuard guard;
     SimContextScope execScope(g_players.FindAllyByOwnedUnit(insect));
     g_orig_uwp10_insect_move(insect);
+}
+
+void __fastcall Detour_UWp10InsectOuterMove(void* insect) {
+    DetourActiveGuard guard;
+    SimContextScope execScope(g_players.FindAllyByPlayer(CRefAt<void*>(insect, kOffKinsectOwnerPlayer)));
+    g_orig_uwp10_insect_outer_move(insect);
 }
 
 void __fastcall Detour_UWp11Move(void* wp) {
@@ -1791,10 +1882,25 @@ void __fastcall Detour_SPlayerRegStickShell(void* sPl, void* shell, std::uint64_
                                             void* attachUnit, std::uint32_t p5, std::uint32_t p6,
                                             const void* mat, std::uint8_t p8) {
     DetourActiveGuard guard;
-    if (IsInAllyExecContext()) {
-        return;
-    }
-    if (shell && IsUnitLive(shell) && g_players.FindAllyByPlayer(CRefAt<void*>(shell, kOffUShellOwnerPlayer))) {
+    void* owner = shell ? CRefAt<void*>(shell, kOffUShellOwnerPlayer) : nullptr;
+    auto* ctx = g_players.FindAllyByPlayer(owner);
+    if (!ctx) ctx = CurrentAllyContext();
+    if (ctx) {
+        if (!sPl || !shell || type >= 7U) return;
+        void* ally = ctx->identity.player.load(std::memory_order_acquire);
+        if (!ally) return;
+        const auto memberIdx = EngineFn<FnUPlayerGetIndexInSession_t>(
+            g_base, kRvaFnUPlayerGetIndexInSession)(ally, 0x80U);
+        if (memberIdx < 0 || memberIdx >= 16) return;
+        void* list = CRefAt<void*>(sPl, 0xAFB0U + static_cast<std::size_t>(type) * sizeof(void*));
+        if (!list) return;
+        SimContextScope execScope(ctx);
+        std::uint64_t evicted{};
+        auto& seq = RefAt<std::uint16_t>(sPl, 0xAFE8U);
+        using FnStickShellListAdd = void*(__fastcall*)(void*, std::uint64_t*, std::uint32_t, std::uint16_t, void*);
+        EngineFn<FnStickShellListAdd>(g_base, kRvaFnStickShellListAdd)(
+            list, &evicted, static_cast<std::uint32_t>(memberIdx), seq, shell);
+        ++seq;
         return;
     }
     g_orig_splayer_reg_stick_shell(sPl, shell, type, attachUnit, p5, p6, mat, p8);
@@ -2337,7 +2443,7 @@ void __fastcall Detour_UDepthColorFilterDraw(void* fUnit, void* drawCtx) {
     g_orig_udepth_color_filter_draw(fUnit, drawCtx);
 }
 
-void KillPlayerSubCam(const LocalPlayerContext* ctx, std::uint32_t param) {
+void KillPlayerSubCam(const LocalPlayerContext* ctx, float dur) {
     void* ctrl;
     if (ctx->IsHost()) {
         const void* host = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
@@ -2346,7 +2452,7 @@ void KillPlayerSubCam(const LocalPlayerContext* ctx, std::uint32_t param) {
     } else {
         ctrl = ctx->identity.ctrl.load(std::memory_order_acquire);
     }
-    if (ctrl) EngineFn<FnVoidPtrU32_t>(g_base, kRvaFnPlMasterKillSubCam)(ctrl, param);
+    if (ctrl) EngineFn<FnPlMasterKillSubCam_t>(g_base, kRvaFnPlMasterKillSubCam)(ctrl, dur);
 }
 
 bool ShouldBlockCameraTarget(const void* cam) {
@@ -2367,13 +2473,13 @@ void __fastcall Detour_SMhCameraBlendToCam(void* sMhCam, void* targetCam, const 
 }
 
 void ReturnToMainForFocus(FnSMhCameraReturnToMain_t original, void* sMhCam, const void* blendParam,
-                          std::optional<std::uint32_t> subCamParam = std::nullopt) {
+                          std::optional<float> subCamDur = std::nullopt) {
     const bool forceHost = ShouldForceHostFocus();
     auto* focus = forceHost ? &g_players.Host() : g_focus.GetViewFocusContext();
     auto* caller = CurrentAllyContext();
     if (!caller) caller = &g_players.Host();
     if (caller != focus) {
-        if (subCamParam) KillPlayerSubCam(caller, *subCamParam);
+        if (subCamDur) KillPlayerSubCam(caller, *subCamDur);
         return;
     }
     SimContextScope scope(forceHost ? nullptr : focus);
@@ -2388,7 +2494,7 @@ void __fastcall Detour_SMhCameraReturnToMain(void* sMhCam, const void* blendPara
 void __fastcall Detour_SMhCameraReturnToMain2(void* sMhCam, const void* blendParam) {
     DetourActiveGuard guard;
     ReturnToMainForFocus(g_orig_smhcamera_return_to_main_2, sMhCam, blendParam,
-                         blendParam ? CRefAt<std::uint32_t>(blendParam, 4U) : 0U);
+                         blendParam ? CRefAt<float>(blendParam, 4U) : 0.0f);
 }
 
 void __fastcall Detour_SMhCameraReturnToMainInstant(void* sMhCam) {
@@ -2405,7 +2511,7 @@ void __fastcall Detour_SMhCameraReturnToMainInstant(void* sMhCam) {
     };
     static_assert(offsetof(InstantCamBlendParam, ease) == 0x10U && offsetof(InstantCamBlendParam, flags) == 0x18U);
     const InstantCamBlendParam param{0, 0.0f, 1.0f, 0U, g_base + kInstantCamEaseRva, 0U};
-    ReturnToMainForFocus(g_orig_smhcamera_return_to_main_2, sMhCam, &param, 0U);
+    ReturnToMainForFocus(g_orig_smhcamera_return_to_main_2, sMhCam, &param, 0.0f);
 }
 
 void __fastcall Detour_PlMasterUpdateSlingerAimFlags(void* ctrl) {
@@ -2877,6 +2983,7 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_uwp11_late_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp11_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp10_insect_move) && allRestored;
+    allRestored = RemoveHook(g_hk_uwp10_insect_outer_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp10_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp09b_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp09a_move) && allRestored;
@@ -2886,6 +2993,9 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_uwp04_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp08_move) && allRestored;
     allRestored = RemoveHook(g_hk_uwp02_03_move) && allRestored;
+    allRestored = RemoveHook(g_hk_uwp02_move) && allRestored;
+    allRestored = RemoveHook(g_hk_uhuman_claw_move) && allRestored;
+    allRestored = RemoveHook(g_hk_uhuman_claw_init) && allRestored;
     allRestored = RemoveHook(g_hk_uwp00_01_move) && allRestored;
     allRestored = RemoveHook(g_hk_modify_item_pouch) && allRestored;
     allRestored = RemoveHook(g_hk_get_pouch_count_inner) && allRestored;
@@ -2904,9 +3014,12 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveHook(g_hk_can_eval_trans) && allRestored;
     allRestored = RemoveHook(g_hk_is_main_player) && allRestored;
     allRestored = RemoveHook(g_hk_get_hm_ctrl) && allRestored;
+    allRestored = RemoveHook(g_hk_plmaster_aim_is_view_call) && allRestored;
+    allRestored = RemoveHook(g_hk_plmaster_aim_fade_call) && allRestored;
     allRestored = RemoveHook(g_hk_em_dmg_auth) && allRestored;
     allRestored = RemoveHook(g_hk_hitstop) && allRestored;
     allRestored = RemoveHook(g_hk_ushell_base_on_message) && allRestored;
+    allRestored = RemoveHook(g_hk_ushell_dodge_on_message) && allRestored;
     allRestored = RemoveHook(g_hk_cunit_exec_move_phase2) && allRestored;
     allRestored = RemoveHook(g_hk_uplayer_on_message) && allRestored;
     allRestored = RemoveHook(g_hk_uplayer_late_move) && allRestored;
@@ -2924,7 +3037,8 @@ void InvokeOrigPlMasterReadPad(void* ctrl) {
 }
 
 void WaitForGameCodeReady() {
-    for (int i = 0; i < 120 && !g_shutting_down.load(std::memory_order_acquire); ++i) {
+    for (int i = 0; i < 120 && !g_shutting_down.load(std::memory_order_acquire) &&
+                    !g_retiring_for_unload.load(std::memory_order_acquire); ++i) {
         if (std::memcmp(reinterpret_cast<const void*>(g_base + kRvaHookSPlayerTick),
                         kPrologueSPlayerTick, sizeof(kPrologueSPlayerTick)) == 0 ||
             std::memcmp(reinterpret_cast<const void*>(g_base + kRvaHookSPlayerIsMainPlayer),
@@ -2994,6 +3108,13 @@ bool InstallAllHooks() {
         reinterpret_cast<void**>(&g_orig_ushell_base_on_message));
 
     ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_ushell_dodge_on_message, "uShellAskill016Dodge::onMessage",
+        g_base + kRvaHookUShellAskill016DodgeOnMessage,
+        kPrologueUShellAskill016DodgeOnMessage, sizeof(kPrologueUShellAskill016DodgeOnMessage),
+        reinterpret_cast<void*>(&Detour_UShellAskill016DodgeOnMessage),
+        reinterpret_cast<void**>(&g_orig_ushell_dodge_on_message));
+
+    ok = ok && InstallTrampolineHook(
         g_arena, g_hk_hitstop, "uPlayer::hitstopTrigger", g_base + kRvaHookHitstopTrigger,
         kPrologueHitstopTrigger, sizeof(kPrologueHitstopTrigger),
         reinterpret_cast<void*>(&Detour_HitstopTrigger),
@@ -3004,6 +3125,16 @@ bool InstallAllHooks() {
         kPrologueEmDamageAuth, sizeof(kPrologueEmDamageAuth),
         reinterpret_cast<void*>(&Detour_EmDamageAuth),
         reinterpret_cast<void**>(&g_orig_em_dmg_auth));
+
+    ok = ok && InstallRelativeCallHook(
+        g_arena, g_hk_plmaster_aim_fade_call, "PlMaster::updateAimEffect camera fade", g_base + kRvaHookPlMasterAimFadeCall,
+        kProloguePlMasterAimFadeCall, sizeof(kProloguePlMasterAimFadeCall),
+        reinterpret_cast<void*>(&Detour_PlMasterAimFadeCall));
+
+    ok = ok && InstallRelativeCallHook(
+        g_arena, g_hk_plmaster_aim_is_view_call, "PlMaster::updateAimEffect cross-player fade", g_base + kRvaHookPlMasterAimIsViewCall,
+        kProloguePlMasterAimIsViewCall, sizeof(kProloguePlMasterAimIsViewCall),
+        reinterpret_cast<void*>(&Detour_PlMasterAimIsViewCall));
 
     ok = ok && InstallDirectReplaceHook(
         g_hk_get_hm_ctrl, "uPlayer::getHmControllerIfMainPlayer", g_base + kRvaHookGetHmCtrlIfMain,
@@ -3109,10 +3240,28 @@ bool InstallAllHooks() {
         reinterpret_cast<void**>(&g_orig_uwp00_01_move));
 
     ok = ok && InstallTrampolineHook(
-        g_arena, g_hk_uwp02_03_move, "uWp02_03::move", g_base + kRvaHookUWp02_03Move,
+        g_arena, g_hk_uwp02_03_move, "uWp01::move", g_base + kRvaHookUWp02_03Move,
         kPrologueUWp02_03Move, sizeof(kPrologueUWp02_03Move),
         reinterpret_cast<void*>(&Detour_UWp02_03Move),
         reinterpret_cast<void**>(&g_orig_uwp02_03_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uwp02_move, "uWp02::move", g_base + kRvaHookUWp02Move,
+        kPrologueUWp02Move, sizeof(kPrologueUWp02Move),
+        reinterpret_cast<void*>(&Detour_UWp02Move),
+        reinterpret_cast<void**>(&g_orig_uwp02_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uhuman_claw_init, "uHumanClaw::init", g_base + kRvaHookUHumanClawInit,
+        kPrologueUHumanClawInit, sizeof(kPrologueUHumanClawInit),
+        reinterpret_cast<void*>(&Detour_UHumanClawInit),
+        reinterpret_cast<void**>(&g_orig_uhuman_claw_init));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uhuman_claw_move, "uHumanClaw::move", g_base + kRvaHookUHumanClawMove,
+        kPrologueUHumanClawMove, sizeof(kPrologueUHumanClawMove),
+        reinterpret_cast<void*>(&Detour_UHumanClawMove),
+        reinterpret_cast<void**>(&g_orig_uhuman_claw_move));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_uwp08_move, "uWp08::move", g_base + kRvaHookUWp08Move,
@@ -3167,6 +3316,12 @@ bool InstallAllHooks() {
         kPrologueUWp10InsectMove, sizeof(kPrologueUWp10InsectMove),
         reinterpret_cast<void*>(&Detour_UWp10InsectMove),
         reinterpret_cast<void**>(&g_orig_uwp10_insect_move));
+
+    ok = ok && InstallTrampolineHook(
+        g_arena, g_hk_uwp10_insect_outer_move, "uWp10Insect::move (outer)", g_base + kRvaHookUWp10InsectOuterMove,
+        kPrologueUWp10InsectOuterMove, sizeof(kPrologueUWp10InsectOuterMove),
+        reinterpret_cast<void*>(&Detour_UWp10InsectOuterMove),
+        reinterpret_cast<void**>(&g_orig_uwp10_insect_outer_move));
 
     ok = ok && InstallTrampolineHook(
         g_arena, g_hk_uwp11_move, "uWp11::move", g_base + kRvaHookUWp11Move,

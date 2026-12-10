@@ -147,6 +147,7 @@ std::int32_t MHW_ALLY_CALL Api_GetLifecycleState(void) {
 }
 
 void MHW_ALLY_CALL Api_RequestSpawn(void) {
+    if (g_retiring_for_unload.load(std::memory_order_acquire)) return;
     g_players.PrimaryAlly().identity.req_spawn.store(true, std::memory_order_release);
 }
 
@@ -198,11 +199,13 @@ bool MHW_ALLY_CALL Api_GetInteractPolicy(
 }
 
 bool MHW_ALLY_CALL Api_SetInputCallback(MhwAllyInputCallbackFn fn, void* userData) {
-    if (g_shutting_down.load(std::memory_order_acquire) && fn != nullptr) {
+    AcquireSRWLockExclusive(&g_c11_reg_lock);
+    if (fn && (g_retiring_for_unload.load(std::memory_order_acquire) ||
+               g_shutting_down.load(std::memory_order_acquire))) {
+        ReleaseSRWLockExclusive(&g_c11_reg_lock);
         return false;
     }
 
-    AcquireSRWLockExclusive(&g_c11_reg_lock);
     if (fn == nullptr) {
         // Step 1: Unregister from ally_input FIRST (acquires g_ext_provider_lock Exclusive,
         // draining any in-flight C11InputProvider::Sample() before we clear fn/userData).

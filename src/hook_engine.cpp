@@ -635,6 +635,43 @@ bool InstallDirectReplaceHook(InlineHook& h, const char* name, std::uintptr_t si
     return true;
 }
 
+bool InstallRelativeCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                             const std::uint8_t* expected, std::size_t verify_len, void* detour) {
+    constexpr std::size_t kCallLen = 5U;
+    if (verify_len != kCallLen || expected[0] != 0xE8 ||
+        std::memcmp(reinterpret_cast<const void*>(site), expected, kCallLen) != 0) {
+        Logf("[HOOK] E8 call mismatch for %s @ 0x%llX", name, static_cast<unsigned long long>(site));
+        return false;
+    }
+
+    auto* relay = arena.Alloc(14U);
+    std::int32_t displacement = 0;
+    if (!relay || !TryMakeRel32Jmp(site, reinterpret_cast<std::uintptr_t>(relay), displacement)) {
+        Logf("[HOOK] Could not allocate an E8 relay for %s", name);
+        return false;
+    }
+    EmitAbsJmp(relay, reinterpret_cast<std::uintptr_t>(detour));
+    FlushInstructionCache(GetCurrentProcess(), relay, 14U);
+
+    std::uint8_t patch[kCallLen] = {0xE8};
+    std::memcpy(patch + 1, &displacement, sizeof(displacement));
+    if (WriteExecMemChecked(site, expected, patch, kCallLen) != WriteExecResult::Ok) {
+        Logf("[HOOK] Could not patch the E8 call for %s", name);
+        return false;
+    }
+    h.name = name;
+    h.site = site;
+    h.patch_len = kCallLen;
+    h.relay = relay;
+    std::memcpy(h.orig, expected, kCallLen);
+    std::memcpy(h.written, patch, kCallLen);
+    std::memcpy(&displacement, expected + 1, sizeof(displacement));
+    h.trampoline = reinterpret_cast<void*>(site + kCallLen + displacement);
+    h.installed = true;
+    Logf("[HOOK] Installed E8 call gate %s @ 0x%llX", name, static_cast<unsigned long long>(site));
+    return true;
+}
+
 bool RemoveHook(InlineHook& h) {
     if (!h.installed) {
         return true;

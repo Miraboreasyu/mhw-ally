@@ -35,11 +35,16 @@ struct InitDoneGuard {
     }
 };
 
+bool ShutdownRequested() {
+    return g_retiring_for_unload.load(std::memory_order_acquire) ||
+           g_shutting_down.load(std::memory_order_acquire);
+}
+
 DWORD WINAPI InitThreadProc(LPVOID) {
     g_init_thread_id.store(GetCurrentThreadId(), std::memory_order_release);
     InitDoneGuard doneGuard;
 
-    if (g_shutting_down.load(std::memory_order_acquire)) {
+    if (ShutdownRequested()) {
         return 0;
     }
 
@@ -49,7 +54,7 @@ DWORD WINAPI InitThreadProc(LPVOID) {
 
     WaitForGameCodeReady();
 
-    if (!g_shutting_down.load(std::memory_order_acquire)) {
+    if (!ShutdownRequested()) {
         if (InstallAllHooks()) {
             Logf("[INIT] All hooks installed cleanly.");
         } else {
@@ -57,7 +62,7 @@ DWORD WINAPI InitThreadProc(LPVOID) {
         }
     }
 
-    for (int i = 0; i < 300 && !g_shutting_down.load(std::memory_order_acquire); ++i) {
+    for (int i = 0; i < 300 && !ShutdownRequested(); ++i) {
         if (TryRegisterOverlayTab()) {
             break;
         }
@@ -66,11 +71,34 @@ DWORD WINAPI InitThreadProc(LPVOID) {
     return 0;
 }
 
+void DrainAlliesForShutdown() {
+    if (GetCurrentThreadId() == g_game_main_tid.load(std::memory_order_acquire)) {
+        DespawnAllAlliesMainThread("shutdown");
+        return;
+    }
+
+    const auto initialTick = g_game_tick_seq.load(std::memory_order_acquire);
+    auto lastTick = initialTick;
+    const auto started = GetTickCount64();
+    auto lastProgress = started;
+    while (g_hooks_ok.load(std::memory_order_acquire)) {
+        const auto now = GetTickCount64();
+        const auto tick = g_game_tick_seq.load(std::memory_order_acquire);
+        if (tick != lastTick) {
+            lastTick = tick;
+            lastProgress = now;
+        }
+        if (tick != initialTick && !g_players.AnyNonIdleAlly() && !HasAnyPendingAllyDtors()) return;
+        if (now - started >= 3000U || now - lastProgress >= 500U) return;
+        Sleep(10);
+    }
+}
+
 void ShutdownCleanExternal() {
-    g_shutting_down.store(true, std::memory_order_release);
     if (g_shutdown_started.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
+    g_retiring_for_unload.store(true, std::memory_order_release);
 
     HANDLE hThread = g_init_thread.exchange(nullptr, std::memory_order_acq_rel);
     if (hThread) {
@@ -83,6 +111,8 @@ void ShutdownCleanExternal() {
 
     ShutdownAllyApi();
     UnregisterOverlayTab();
+    DrainAlliesForShutdown();
+    g_shutting_down.store(true, std::memory_order_release);
     RestoreAllAllyVtablesForUnload();
     RebindAllTrackedHudToHost();
     UninstallAllHooks();
@@ -99,9 +129,8 @@ void ShutdownLoaderLockSafe() {
     // Avoids WaitForSingleObject(g_init_thread), Sleep, cross-DLL UnregisterOverlayTab,
     // VirtualFree/UninstallAllHooks, and CloseLog/fclose to prevent loader-lock deadlocks/races.
     g_shutting_down.store(true, std::memory_order_release);
-    ClearTrackedHudUnits();
     if (!g_shutdown_started.exchange(true, std::memory_order_acq_rel)) {
-        RestoreAllAllyVtablesForUnload();
+        RestoreAllAllyVtablesForUnload(true);
         RestoreMoveLine10Threading();
     }
     if (HANDLE hThread = g_init_thread.exchange(nullptr, std::memory_order_acq_rel)) {

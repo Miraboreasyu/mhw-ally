@@ -49,11 +49,9 @@ void DestroyPlMasterWithSTimeGuard(void* ctrl);
 bool HasLiveAllyCamera(LocalPlayerContext& ctx);
 void PrepareAllyCameraBeforeMove(LocalPlayerContext& ctx, void* ally, void* ctrl, void* cam);
 void PostAllyCameraMove(LocalPlayerContext& ctx, void* ally, void* ctrl, void* cam);
-void SetOrigPlMasterDtor(void* fn);
 void SetOrigRequestItemFn(FnRequestItem_t fn);
 void SetOrigRequestGestureFn(FnRequestGesture_t fn);
 
-void* __fastcall Detour_AllyPlMasterDtor(void* ctrl, std::uint64_t flags);
 void  __fastcall Detour_AllyPlMasterUpdate(void* ctrl);
 void  __fastcall Detour_AllyPlMasterPostMove(void* ctrl);
 void  __fastcall Detour_AllyPlMasterEndFrame(void* ctrl);

@@ -149,7 +149,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->SameLine(0.0f, 6.0f * uiScale);
     }
     ui->BeginDisabled(!hooksOk);
-    if (ui->Button("Spawn All", buttonSize)) {
+    if (ui->Button("Spawn All", buttonSize) && !g_retiring_for_unload.load(std::memory_order_acquire)) {
         g_players.ForEachAlly([](LocalPlayerContext& slot) {
             if (!slot.IsNonIdle()) slot.identity.req_spawn.store(true, std::memory_order_release);
         });
@@ -249,7 +249,8 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
 
     ui->SeparatorText("Lifecycle");
     ui->BeginDisabled(!hooksOk || areaId <= 0);
-    if (ui->Button(spawnLabel, MhwOvlVec2{0.0f, 0.0f})) {
+    if (ui->Button(spawnLabel, MhwOvlVec2{0.0f, 0.0f}) &&
+        !g_retiring_for_unload.load(std::memory_order_acquire)) {
         ally.identity.req_spawn.store(true, std::memory_order_release);
     }
     ui->EndDisabled();

@@ -90,6 +90,7 @@ struct PlayerIdentityState {
     std::atomic<void*>    player{nullptr};
     std::atomic<void*>    ctrl{nullptr};
     std::atomic<void*>    cam{nullptr};
+    std::atomic<void*>    dummy_parent{nullptr};
     std::atomic<void**>   orig_vft{nullptr};
     PendingDtorPair       pending_dtors[kMaxPendingDtors]{};
     std::int32_t               ticket_wait_frames = 0;
@@ -412,7 +413,7 @@ public:
     LocalPlayerContext* FindAllyByOwnedUnit(const void* handle) noexcept;
 
     bool IsSyntheticSteamId(std::uint64_t id) const noexcept;
-    void ClearPendingDtor(void* ctrl) noexcept;
+    PendingDtorPair* BeginPendingDtor(void* ctrl) noexcept;
     bool AnyActiveAlly() const noexcept;
     bool AnyNonIdleAlly() const noexcept;
     bool InitAllyShadowSaves();
