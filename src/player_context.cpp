@@ -1,6 +1,7 @@
 #include "player_context.h"
 
 #include "ally_state.h"
+#include "game_hooks.h"
 #include "log.h"
 
 #include <cstring>
@@ -10,6 +11,29 @@ namespace mhw_ally {
 LocalPlayerRegistry g_players;
 FocusState g_focus;
 
+namespace {
+
+const void* GetUnitDti(const void* unit) noexcept {
+    if (!unit || !g_base) return nullptr;
+    void** vft = CRefAt<void**>(unit, 0U);
+    if (!vft || !vft[4]) return nullptr;
+    using FnGetDti_t = const void*(__fastcall*)(const void*);
+    return reinterpret_cast<FnGetDti_t>(vft[4])(unit);
+}
+
+} // namespace
+
+bool IsUnitByDti(const void* unit, std::uintptr_t targetDtiRva) noexcept {
+    const void* targetDti = reinterpret_cast<const void*>(g_base + targetDtiRva);
+    auto* dti = GetUnitDti(unit);
+    for (int hop = 0; dti && hop < 16; ++hop, dti = CRefAt<const void*>(dti, 0x20U)) {
+        if (dti == targetDti) {
+            return true;
+        }
+    }
+    return false;
+}
+
 PlayerInventoryState::PlayerInventoryState() {
     MhwAlly_InitControlProfile(&profile);
     MhwAlly_InitLoadoutSpec(&loadout);
@@ -17,6 +41,15 @@ PlayerInventoryState::PlayerInventoryState() {
 
 PlayerObservationState::PlayerObservationState() {
     ClearObservation();
+}
+
+void LocalPlayerContext::ResetTransientState() {
+    input.active_pulse_bit = -1;
+    input.active_pulse_rem = 0;
+    input.bank = {};
+    transient = {};
+    std::lock_guard<std::mutex> lock(quest_stats.mutex);
+    quest_stats.record.fill(0U);
 }
 
 void LocalPlayerContext::ResetTelemetry() {
@@ -51,7 +84,7 @@ void LocalPlayerContext::ResetTelemetry() {
     telemetry.scene_farcaster_warps.store(0, std::memory_order_relaxed);
     telemetry.farcaster_host_warps_blocked.store(0, std::memory_order_relaxed);
     telemetry.craft_syncs.store(0, std::memory_order_relaxed);
-    telemetry.independent_aggro_syncs.store(0, std::memory_order_relaxed);
+    telemetry.combat_states_received.store(0, std::memory_order_relaxed);
     telemetry.aim_raycasts.store(0, std::memory_order_relaxed);
     telemetry.meal_applies.store(0, std::memory_order_relaxed);
     telemetry.api_callbacks.store(0, std::memory_order_relaxed);
@@ -159,6 +192,7 @@ bool PlayerInventoryState::SetLoadoutSpec(const MhwAllyLoadoutSpec& spec) {
 
     AcquireSRWLockExclusive(&loadout_lock);
     loadout = sanitized;
+    pouch.StageLoadoutIfIdle(loadout);
     ReleaseSRWLockExclusive(&loadout_lock);
     return true;
 }
@@ -174,6 +208,7 @@ void PlayerInventoryState::GetLoadoutSpec(MhwAllyLoadoutSpec& outSpec) const {
 void PlayerInventoryState::ClearLoadoutSpec() {
     AcquireSRWLockExclusive(&loadout_lock);
     MhwAlly_InitLoadoutSpec(&loadout);
+    pouch.StageLoadoutIfIdle(loadout);
     ReleaseSRWLockExclusive(&loadout_lock);
 }
 
@@ -232,68 +267,208 @@ void PlayerObservationState::ClearObservation() {
     ReleaseSRWLockExclusive(&lock);
 }
 
-bool ShadowControlSave::EnsureInit() {
-    AcquireSRWLockExclusive(&lock_);
-    if (base_) {
-        ReleaseSRWLockExclusive(&lock_);
-        return true;
+namespace {
+
+constexpr std::size_t kWorkingSaveBodyOffset = 0x30U;
+static_assert(8U + sizeof(CRITICAL_SECTION) == kWorkingSaveBodyOffset);
+
+void CopyPouchLayout(void* dst, const void* src) {
+    const auto copy = [dst, src](std::size_t offset, std::size_t size) {
+        std::memcpy(static_cast<std::uint8_t*>(dst) + offset,
+                    static_cast<const std::uint8_t*>(src) + offset, size);
+    };
+    copy(kOffSaveItemOrder, 0x3340U);
+    copy(kOffSaveQuestShortcuts, 0x384U);
+    copy(kOffSaveHubShortcuts, 0x384U);
+}
+
+void CopySaveItemSlots(void* dst, const void* src, std::size_t offset, std::size_t count) {
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto fields = offset + index * 0x10U + 8U;
+        RefAt<std::uint32_t>(dst, fields) = CRefAt<std::uint32_t>(src, fields);
+        RefAt<std::uint32_t>(dst, fields + 4U) = CRefAt<std::uint32_t>(src, fields + 4U);
     }
-    void* base = VirtualAlloc(nullptr, kSizeCUserData, MEM_RESERVE, PAGE_NOACCESS);
+}
+
+void SeedWorkingSave(void* dst, const void* src) {
+    // cUserData::ctor (0x1413447F0 -> cTreasure::ctor 0x14032D810 at +0x269858) initializes
+    // six live CRITICAL_SECTIONs at +0x269878 + i * 0x40 (i = 0..5). Preserve dst's own
+    // initialized CRITICAL_SECTIONs so WorkingSave::ResetLocked never DeleteCriticalSections
+    // Host's live cTreasure locks or corrupts ntdll!RtlCriticalSectionList.
+    static_assert(sizeof(CRITICAL_SECTION) == 0x28U);
+    constexpr std::size_t kTreasureLockCount  = 6U;
+    constexpr std::size_t kTreasureEntryStride = 0x40U;
+    constexpr std::size_t kTreasureFirstLock  = 0x269878U;
+
+    auto* out = static_cast<std::uint8_t*>(dst);
+    const auto* in = static_cast<const std::uint8_t*>(src);
+    std::size_t cursor = kWorkingSaveBodyOffset;
+    for (std::size_t i = 0U; i < kTreasureLockCount; ++i) {
+        const std::size_t lockStart = kTreasureFirstLock + i * kTreasureEntryStride;
+        if (lockStart > cursor) {
+            std::memcpy(out + cursor, in + cursor, lockStart - cursor);
+        }
+        cursor = lockStart + sizeof(CRITICAL_SECTION);
+    }
+    if (kSizeCUserData > cursor) {
+        std::memcpy(out + cursor, in + cursor, kSizeCUserData - cursor);
+    }
+}
+
+constexpr std::size_t kControlOptionsStart = 0x1403DAU;
+constexpr std::size_t kControlOptionsSize = 0x140431U - kControlOptionsStart + 1U;
+
+void SetWorkingControlProfile(void* dst, const std::uint8_t* hostOptions, const MhwAllyControlProfile& profile,
+                              bool enabled) {
+    const std::pair<std::size_t, std::uint8_t> options[] = {
+        {0x1403DAU, profile.r1Shortcut}, {0x1403DBU, profile.slingerAimReticle},
+        {0x1403DDU, profile.rStickCam}, {0x1403DEU, profile.dashControl},
+        {0x1403E1U, profile.targetCam}, {0x1403EBU, profile.actionStartFacing},
+        {0x1403EEU, profile.slingerAimAssist}, {0x1403F0U, profile.autoSheathe},
+        {0x1403F1U, profile.directionalType}, {0x140430U, profile.meleeAimToggle},
+        {0x140431U, profile.rangedAimToggle},
+    };
+
+    for (const auto& option : options) {
+        RefAt<std::uint8_t>(dst, option.first) = enabled ? option.second :
+            (hostOptions ? hostOptions[option.first - kControlOptionsStart] : std::uint8_t{0});
+    }
+}
+
+} // namespace
+
+bool WorkingSave::EnsureInit() {
+    AcquireSRWLockExclusive(&lock_);
+    auto* base = base_.load(std::memory_order_relaxed);
     if (!base) {
-        ReleaseSRWLockExclusive(&lock_);
-        Logf("[HOOK] VirtualAlloc reserve for shadow ctrl save failed (err=%lu).",
-             static_cast<unsigned long>(GetLastError()));
-        return false;
+        base = VirtualAlloc(nullptr, kSizeCUserData, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        base_.store(base, std::memory_order_release);
     }
-    auto* pageAddr = reinterpret_cast<std::uint8_t*>(base) + 0x140000U;
-    void* committed = VirtualAlloc(pageAddr, 0x1000U, MEM_COMMIT, PAGE_READWRITE);
-    if (!committed) {
-        ReleaseSRWLockExclusive(&lock_);
-        Logf("[HOOK] VirtualAlloc commit for shadow ctrl save page failed (err=%lu).",
-             static_cast<unsigned long>(GetLastError()));
-        VirtualFree(base, 0, MEM_RELEASE);
-        return false;
-    }
-    std::memset(committed, 0, 0x1000U);
-    base_ = base;
-    synced_gen_.store(0ULL, std::memory_order_release);
     ReleaseSRWLockExclusive(&lock_);
-    return true;
+    if (base) return true;
+    Logf("[HOOK] VirtualAlloc for working save failed (err=%lu).",
+         static_cast<unsigned long>(GetLastError()));
+    return false;
 }
 
-void* ShadowControlSave::GetSynced(const PlayerInventoryState& inv) {
+WorkingSave::Access::Access(const WorkingSave& save) : save_(save), base_(nullptr) {
+    for (;;) {
+        AcquireSRWLockShared(&save_.lock_);
+        if (!save_.constructed_) return;
+        auto* base = save_.base_.load(std::memory_order_relaxed);
+        if (TryEnterCriticalSection(&RefAt<CRITICAL_SECTION>(base, 8U))) {
+            base_ = base;
+            return;
+        }
+        ReleaseSRWLockShared(&save_.lock_);
+        SwitchToThread();
+    }
+}
+
+WorkingSave::Access::~Access() {
+    if (base_) LeaveCriticalSection(&RefAt<CRITICAL_SECTION>(base_, 8U));
+    ReleaseSRWLockShared(&save_.lock_);
+}
+
+void WorkingSave::RefreshPouchFrom(const void* hostSave) {
+    if (!hostSave) return;
+    auto* hostLock = &RefAt<CRITICAL_SECTION>(const_cast<void*>(hostSave), 8U);
+    EnterCriticalSection(hostLock);
+    {
+        const Access save(*this);
+        if (auto* dst = save.Get()) {
+            for (const auto& region : kNativePouchRegions) CopySaveItemSlots(dst, hostSave, region.offset, region.slots);
+            CopyPouchLayout(dst, hostSave);
+        }
+    }
+    LeaveCriticalSection(hostLock);
+}
+
+void* WorkingSave::GetSynced(const void* hostSave, LocalPlayerContext& ctx) {
+    const auto& inv = ctx.inventory;
+    const bool overrideProfile = !IsEffectiveMirrorMode(ctx);
+    std::uint8_t hostOptions[kControlOptionsSize];
+    const std::uint8_t* restoredOptions = nullptr;
+    if (hostSave && profile_overridden_.load(std::memory_order_acquire) &&
+        (!overrideProfile || !inv.IsProfileOverrideEnabled())) {
+        auto* hostLock = &RefAt<CRITICAL_SECTION>(const_cast<void*>(hostSave), 8U);
+        if (TryEnterCriticalSection(hostLock)) {
+            std::memcpy(hostOptions, static_cast<const std::uint8_t*>(hostSave) + kControlOptionsStart, sizeof(hostOptions));
+            LeaveCriticalSection(hostLock);
+            restoredOptions = hostOptions;
+        }
+    }
+    AcquireSRWLockExclusive(&lock_);
+    if (!constructed_) {
+        ReleaseSRWLockExclusive(&lock_);
+        if (!hostSave) return nullptr;
+        auto* hostLock = &RefAt<CRITICAL_SECTION>(const_cast<void*>(hostSave), 8U);
+        EnterCriticalSection(hostLock);
+        AcquireSRWLockExclusive(&lock_);
+        auto* base = base_.load(std::memory_order_relaxed);
+        const bool seed = base && !constructed_;
+        if (seed) {
+            EngineFn<FnVoidPtr_t>(g_base, kRvaFnCUserDataCtor)(base);
+            auto* saveLock = &RefAt<CRITICAL_SECTION>(base, 8U);
+            EnterCriticalSection(saveLock);
+            SeedWorkingSave(base, hostSave);
+            LeaveCriticalSection(saveLock);
+        }
+        LeaveCriticalSection(hostLock);
+        if (seed) {
+            auto* saveLock = &RefAt<CRITICAL_SECTION>(base, 8U);
+            EnterCriticalSection(saveLock);
+            ctx.inventory.pouch.ApplyStagedTo(base);
+            LeaveCriticalSection(saveLock);
+            constructed_ = true;
+        }
+    }
+    auto* base = base_.load(std::memory_order_relaxed);
+    if (!constructed_) {
+        ReleaseSRWLockExclusive(&lock_);
+        return nullptr;
+    }
+
     AcquireSRWLockShared(&inv.profile_lock);
-    const std::uint64_t curGen = inv.GetProfileGeneration();
-    const MhwAllyControlProfile& p = inv.profile;
-    AcquireSRWLockExclusive(&lock_);
-    if (base_ && curGen != synced_gen_.load(std::memory_order_relaxed)) {
-        auto* dst = reinterpret_cast<std::uint8_t*>(base_);
-        dst[0x1403DAU] = p.r1Shortcut;
-        dst[0x1403DBU] = p.slingerAimReticle;
-        dst[0x1403DDU] = p.rStickCam;
-        dst[0x1403DEU] = p.dashControl;
-        dst[0x1403E1U] = p.targetCam;
-        dst[0x1403EBU] = p.actionStartFacing;
-        dst[0x1403EEU] = p.slingerAimAssist;
-        dst[0x1403F0U] = p.autoSheathe;
-        dst[0x1403F1U] = p.directionalType;
-        dst[0x140430U] = p.meleeAimToggle;
-        dst[0x140431U] = p.rangedAimToggle;
-        synced_gen_.store(curGen, std::memory_order_release);
+    const auto generation = inv.GetProfileGeneration();
+    const bool enabled = overrideProfile && inv.profile.overrideEnabled != 0U;
+    if ((enabled || !hostSave || restoredOptions) &&
+        (enabled != profile_overridden_.load(std::memory_order_relaxed) || (enabled && synced_gen_ != generation))) {
+        auto* saveLock = &RefAt<CRITICAL_SECTION>(base, 8U);
+        if (TryEnterCriticalSection(saveLock)) {
+            SetWorkingControlProfile(base, restoredOptions, inv.profile, enabled);
+            synced_gen_ = generation;
+            profile_overridden_.store(enabled, std::memory_order_release);
+            LeaveCriticalSection(saveLock);
+        }
     }
-    void* save = base_;
-    ReleaseSRWLockExclusive(&lock_);
     ReleaseSRWLockShared(&inv.profile_lock);
-    return save;
+    ReleaseSRWLockExclusive(&lock_);
+    return base;
 }
 
-void ShadowControlSave::Release() {
+void WorkingSave::Reset() {
     AcquireSRWLockExclusive(&lock_);
-    if (base_) {
-        VirtualFree(base_, 0, MEM_RELEASE);
-        base_ = nullptr;
-        synced_gen_.store(0ULL, std::memory_order_release);
+    ResetLocked();
+    ReleaseSRWLockExclusive(&lock_);
+}
+
+void WorkingSave::ResetLocked() {
+    if (constructed_) {
+        auto* base = base_.load(std::memory_order_relaxed);
+        EngineFn<FnVoidPtr_t>(g_base, kRvaFnCUserDataDtor)(base);
+        std::memset(static_cast<std::uint8_t*>(base) + kWorkingSaveBodyOffset, 0,
+                    kSizeCUserData - kWorkingSaveBodyOffset);
+        constructed_ = false;
+        profile_overridden_.store(false, std::memory_order_release);
+        synced_gen_ = 0;
     }
+}
+
+void WorkingSave::Release() {
+    AcquireSRWLockExclusive(&lock_);
+    ResetLocked();
+    if (auto* base = base_.exchange(nullptr, std::memory_order_acq_rel)) VirtualFree(base, 0, MEM_RELEASE);
     ReleaseSRWLockExclusive(&lock_);
 }
 
@@ -301,18 +476,14 @@ void ShadowControlSave::Release() {
 namespace {
 
 struct ThreadSimState {
-    static constexpr std::size_t kMaxDepth = 16U;
-    struct SimFrame {
-        LocalPlayerContext* ctx = nullptr;
-        std::uint32_t flags = kSimFlagNone;
-        float virtual_cam_yaw = 0.0f;
-    };
-
-    SimFrame stack[kMaxDepth]{};
-    std::size_t depth = 0U;
-    LocalPlayerContext* move_ctx = nullptr;
+    SimContextScope* scope = nullptr;
+    PlayerContextRef move_executor;
+    PlayerContextRef recipient;
+    PlayerContextRef source;
+    PlayerContextRef view_focus;
+    PlayerContextRef control_focus;
     int stime_suppress_depth = 0;
-    LocalPlayerContext* shell_dmg_source = nullptr;
+    PlayerContextRef shell_dmg_source;
 };
 
 thread_local ThreadSimState sim;
@@ -324,34 +495,57 @@ LocalPlayerContext* ResolveFocus(std::uint32_t slot) noexcept {
     return &g_players.Host();
 }
 
+LocalPlayerContext* FindLivePlayerContext(LocalPlayerRegistry& players, const void* player) noexcept {
+    auto* ctx = players.FindByPlayer(player);
+    return ctx && (!ctx->IsRuntimeTicketSpawned() || ctx->IsNonIdle()) ? ctx : nullptr;
+}
+
+LocalPlayerContext* FindShellOwner(LocalPlayerRegistry& players, const void* shell) noexcept {
+    if (auto* ctx = FindLivePlayerContext(players, CRefAt<void*>(shell, kOffUShellOwnerPlayer))) return ctx;
+    const auto* collision = CRefAt<void*>(shell, kOffUShellObjColl);
+    return collision ? FindLivePlayerContext(players, CRefAt<void*>(collision, kOffShellObjCollSource)) : nullptr;
+}
+
 } // namespace
 
 LocalPlayerRegistry::LocalPlayerRegistry() {
     Host().identity.is_host = true;
+    Host().caps.persistent_save_write = true;
+    Host().caps.network_authority = true;
+    Host().caps.world_authority = true;
+    Host().caps.world_service_interact = true;
+    Host().caps.resident_in_native_singletons = true;
+    Host().inventory.pouch.Bind(Host());
     Host().input.driver_kind.store(static_cast<std::int32_t>(PlayerDriverKind::HostNative));
     ForEachAlly([this](LocalPlayerContext& ctx) {
+        ctx.caps.uses_isolated_save = true;
+        ctx.caps.runtime_ticket_spawned = true;
+        ctx.inventory.pouch.Bind(ctx);
         const auto slot = static_cast<std::uint32_t>(&ctx - contexts_);
         ctx.identity.slot_id = slot;
         ctx.identity.synthetic_steam_id = kAllyFakeSteamId + (slot - kPrimaryAllySlotId);
-        ctx.interact.rng_state ^= static_cast<std::uint64_t>(slot) * 0x9E3779B97F4A7C15ULL;
     });
 }
 
 void LocalPlayerRegistry::SyncHostHandles(void* mainPl, void* mainCtrl, void* mainCam) {
     auto& id = Host().identity;
+    if (id.player.load(std::memory_order_acquire) != mainPl) {
+        id.generation.fetch_add(1, std::memory_order_acq_rel);
+    }
     id.player.store(mainPl, std::memory_order_release);
     id.ctrl.store(mainCtrl, std::memory_order_release);
     id.cam.store(mainCam, std::memory_order_release);
+    id.dummy_parent.store(IsUnitByDti(mainCtrl, kRvaDtiPlMaster)
+        ? CRefAt<void*>(mainCtrl, kOffPlMasterCamCtrl + kOffPlCamCtrlDummyParent) : nullptr,
+        std::memory_order_release);
     id.state.store(mainPl ? kStateActive : kStateIdle, std::memory_order_release);
 }
 
 LocalPlayerContext* LocalPlayerRegistry::FindByPlayer(const void* handle) noexcept {
     if (!handle) return nullptr;
-    for (std::size_t i = kHostSlotId; i < kMaxLocalPlayers; ++i) {
-        auto& ctx = contexts_[i];
-        if (ctx.identity.player.load(std::memory_order_acquire) == handle) return &ctx;
-    }
-    return nullptr;
+    if (Host().identity.player.load(std::memory_order_acquire) == handle ||
+        (g_base && IsHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer), handle))) return &Host();
+    return FindAllyByPlayer(handle);
 }
 
 LocalPlayerContext* LocalPlayerRegistry::FindAllyByPlayer(const void* handle) noexcept {
@@ -431,34 +625,49 @@ LocalPlayerContext* LocalPlayerRegistry::FindAllyByWeapon(const void* weapon) no
         ? FindActiveAllyByPlayer(CRefAt<void*>(weapon, kOffWeaponOwnerPtr)) : nullptr;
 }
 
+LocalPlayerContext* LocalPlayerRegistry::FindByOwnedUnit(const void* unit) noexcept {
+    return FindOwnerContext(unit);
+}
+
 LocalPlayerContext* LocalPlayerRegistry::FindAllyByOwnedUnit(const void* unit) noexcept {
+    auto* ctx = FindOwnerContext(unit);
+    return ctx && !ctx->IsHost() ? ctx : nullptr;
+}
+
+LocalPlayerContext* LocalPlayerRegistry::FindOwnerContext(const void* unit) noexcept {
     if (!unit) return nullptr;
-    for (std::size_t i = kPrimaryAllySlotId; i < kMaxLocalPlayers; ++i) {
-        auto& ctx = contexts_[i];
-        if (!ctx.IsActive()) continue;
-        void* ally = ctx.identity.player.load(std::memory_order_acquire);
-        if (!ally || !IsUnitLive(ally)) continue;
-        if (unit == ally) {
+    const auto group = CRefAt<std::uint64_t>(unit, 0x40U);
+    for (auto& ctx : contexts_) {
+        if (ctx.IsRuntimeTicketSpawned() && !ctx.IsNonIdle()) continue;
+        const auto* player = ctx.identity.player.load(std::memory_order_acquire);
+        if (!player && ctx.IsHost()) player = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
+        if (unit == player) return &ctx;
+        if (unit == ctx.identity.cam.load(std::memory_order_acquire) ||
+            unit == ctx.identity.dummy_parent.load(std::memory_order_acquire)) return &ctx;
+        if (!IsUnitLive(player)) continue;
+        if (unit == CRefAt<void*>(player, kOffUPlayerCamera) ||
+            unit == CRefAt<void*>(player, kOffUPlayerYokuryuUnit)) {
             return &ctx;
         }
-        void* curWp = CRefAt<void*>(ally, kOffUPlayerCurWeapon);
-        if (curWp && unit == curWp) {
-            return &ctx;
-        }
-        const std::uint64_t grp = CRefAt<std::uint64_t>(unit, 0x40U);
-        if ((grp & 0x100000000ULL) != 0ULL) {
-            if (CRefAt<void*>(unit, kOffUShellOwnerPlayer) == ally) return &ctx;
-            continue;
-        }
-        if (curWp && IsUnitLive(curWp)) {
-            if ((CRefAt<std::uint32_t>(unit, 0x10U) & 0xFFU) == 0x0FU &&
-                EngineFn<FnUPlayerGetWpType_t>(g_base, kRvaFnUPlayerGetWeaponType)(ally) == 10) {
-                if (CRefAt<void*>(curWp, kOffUWp10KinsectPtr) == unit) return &ctx;
-                continue;
-            }
-            if ((grp & 0x20000ULL) != 0ULL) {
-                if (CRefAt<void*>(curWp, kOffUWeaponSubUnitPtr) == unit) return &ctx;
-            }
+        const auto* curWp = CRefAt<void*>(player, kOffUPlayerCurWeapon);
+        if (unit == curWp) return &ctx;
+        if (!IsUnitLive(curWp)) continue;
+        if ((group & 0x20000ULL) != 0ULL && CRefAt<void*>(curWp, kOffUWeaponSubUnitPtr) == unit) return &ctx;
+        if (CRefAt<std::int32_t>(curWp, kOffUWeaponType) == 10 &&
+            CRefAt<void*>(curWp, kOffUWp10KinsectPtr) == unit) return &ctx;
+    }
+
+    auto* dti = GetUnitDti(unit);
+    for (int hop = 0; dti && hop < 16; ++hop, dti = CRefAt<const void*>(dti, 0x20U)) {
+        switch (reinterpret_cast<std::uintptr_t>(dti) - g_base) {
+        case kRvaDtiUShellBase:
+            return FindShellOwner(*this, unit);
+        case kRvaDtiUWeaponMain:
+            return FindLivePlayerContext(*this, CRefAt<void*>(unit, kOffWeaponOwnerPtr));
+        case kRvaDtiUHumanClaw:
+            return FindLivePlayerContext(*this, CRefAt<void*>(unit, kOffHumanClawOwnerPlayer));
+        case kRvaDtiUWp10Insect:
+            return FindLivePlayerContext(*this, CRefAt<void*>(unit, kOffKinsectOwnerPlayer));
         }
     }
     return nullptr;
@@ -497,18 +706,18 @@ bool LocalPlayerRegistry::AnyNonIdleAlly() const noexcept {
     return false;
 }
 
-bool LocalPlayerRegistry::InitAllyShadowSaves() {
+bool LocalPlayerRegistry::AllocateAllyWorkingSaves() {
     for (std::size_t i = kPrimaryAllySlotId; i < kMaxLocalPlayers; ++i) {
-        if (!contexts_[i].inventory.shadow_save.EnsureInit()) {
-            ReleaseAllShadowSaves();
+        if (!contexts_[i].inventory.working_save.EnsureInit()) {
+            ReleaseAllWorkingSaves();
             return false;
         }
     }
     return true;
 }
 
-void LocalPlayerRegistry::ReleaseAllShadowSaves() {
-    ForEachAlly([](LocalPlayerContext& ctx) { ctx.inventory.shadow_save.Release(); });
+void LocalPlayerRegistry::ReleaseAllWorkingSaves() {
+    ForEachAlly([](LocalPlayerContext& ctx) { ctx.inventory.working_save.Release(); });
 }
 
 LocalPlayerContext* FocusState::GetViewFocusContext() const noexcept {
@@ -527,11 +736,20 @@ bool FocusState::IsControllingAlly() const noexcept {
     return GetControlFocusContext() != &g_players.Host();
 }
 
-void FocusState::ClearIfSlot(std::uint32_t slotId) noexcept {
+void FocusState::SetViewFocusSlot(std::uint32_t slot) noexcept {
+    view_focus_slot.store(ResolveFocus(slot)->identity.slot_id, std::memory_order_release);
+}
+
+void FocusState::SetControlFocusSlot(std::uint32_t slot) noexcept {
+    control_focus_slot.store(ResolveFocus(slot)->identity.slot_id, std::memory_order_release);
+}
+
+bool FocusState::ClearIfSlot(std::uint32_t slotId) noexcept {
     auto expected = slotId;
-    view_focus_slot.compare_exchange_strong(expected, kHostSlotId);
+    const bool wasViewed = view_focus_slot.compare_exchange_strong(expected, kHostSlotId);
     expected = slotId;
-    control_focus_slot.compare_exchange_strong(expected, kHostSlotId);
+    const bool wasControlled = control_focus_slot.compare_exchange_strong(expected, kHostSlotId);
+    return wasViewed || wasControlled;
 }
 
 void FocusState::ResetToHost() noexcept {
@@ -539,91 +757,142 @@ void FocusState::ResetToHost() noexcept {
 }
 
 bool IsSlotUsingLiveHostInput(const LocalPlayerContext& ctx) noexcept {
-    return !ctx.IsHost() && ctx.IsActive() && g_focus.GetControlFocusSlot() == ctx.identity.slot_id;
-}
-
-bool IsSuppressingHostInput() noexcept {
-    if (sim.depth == 0U) return false;
-    const auto& frame = sim.stack[sim.depth - 1U];
-    return frame.ctx->IsHost() && (frame.flags & kSimFlagSuppressHostInput) != 0U;
+    return !ctx.UsesNativeHardwareDriver() && ctx.IsActive() && CurrentControlFocusContext() == &ctx;
 }
 
 LocalPlayerContext* CurrentSimContext() noexcept {
-    return sim.depth ? sim.stack[sim.depth - 1U].ctx : sim.move_ctx;
+    return sim.scope ? sim.scope->executor_.Get() : CurrentMoveSimContext();
 }
 
-LocalPlayerContext* CurrentAllyContext() noexcept {
-    auto* ctx = CurrentSimContext();
-    return ctx && !ctx->IsHost() ? ctx : nullptr;
+LocalPlayerContext* CurrentSimSlot() noexcept {
+    return sim.scope ? sim.scope->executor_.Slot() : sim.move_executor.Slot();
+}
+
+void* ResolveLocalPlMaster(LocalPlayerContext& owner, const void* player) noexcept {
+    const PlayerContextRef generation(&owner);
+    if (!owner.IsActive() || owner.identity.player.load(std::memory_order_acquire) != player ||
+        !IsUnitLive(player)) return nullptr;
+    auto* ctrl = owner.identity.ctrl.load(std::memory_order_acquire);
+    if (!ctrl || CRefAt<void*>(player, kOffUPlayerHmCtrl) != ctrl ||
+        CRefAt<void*>(player, kOffUPlayerHmCtrlDup) != ctrl || !IsUnitByDti(ctrl, kRvaDtiPlMaster) ||
+        CRefAt<void*>(ctrl, kOffPlMasterPlayerPtr) != player) return nullptr;
+    return generation.Get() == &owner ? ctrl : nullptr;
+}
+
+LocalPlayerContext* CurrentRecipientContext() noexcept { return sim.recipient.Get(); }
+LocalPlayerContext* CurrentSourceContext() noexcept { return sim.source.Get(); }
+
+LocalPlayerContext* CurrentViewFocusContext() noexcept {
+    if (!sim.scope) return g_focus.GetViewFocusContext();
+    auto* ctx = sim.view_focus.Get();
+    return ctx ? ctx : &g_players.Host();
+}
+
+LocalPlayerContext* CurrentControlFocusContext() noexcept {
+    if (!sim.scope) return g_focus.GetControlFocusContext();
+    auto* ctx = sim.control_focus.Get();
+    return ctx ? ctx : &g_players.Host();
 }
 
 bool IsInHudFocusScope() noexcept {
-    return sim.depth > 0U && (sim.stack[sim.depth - 1U].flags & kSimFlagHudFocus) != 0U;
+    return sim.scope && sim.scope->executor_.Get() && (sim.scope->flags_ & kSimFlagHudFocus) != 0U;
 }
 
 LocalPlayerContext* CurrentHudFocusContext() noexcept {
-    return IsInHudFocusScope() ? sim.stack[sim.depth - 1U].ctx : nullptr;
+    return IsInHudFocusScope() ? CurrentSimContext() : nullptr;
 }
 
 bool IsCurrentContextViewFocus() noexcept {
-    const auto* viewCtx = g_focus.GetViewFocusContext();
-    return CurrentAllyContext() == (viewCtx->IsHost() ? nullptr : viewCtx);
+    const auto* simCtx = CurrentSimContext();
+    return !simCtx || simCtx == CurrentViewFocusContext();
 }
 
 bool IsCurrentContextControlFocus() noexcept {
-    const auto* ctrlCtx = g_focus.GetControlFocusContext();
-    return CurrentAllyContext() == (ctrlCtx->IsHost() ? nullptr : ctrlCtx);
+    const auto* simCtx = CurrentSimContext();
+    return !simCtx || simCtx == CurrentControlFocusContext();
+}
+
+PlayerContextRef::PlayerContextRef(LocalPlayerContext* ctx) noexcept
+    : ctx_(ctx), generation_(ctx ? ctx->identity.generation.load(std::memory_order_acquire) : 0) {}
+
+LocalPlayerContext* PlayerContextRef::Get() const noexcept {
+    if (!ctx_ || (ctx_->IsRuntimeTicketSpawned() && !ctx_->IsNonIdle())) return nullptr;
+    return ctx_->identity.generation.load(std::memory_order_acquire) == generation_ ? ctx_ : nullptr;
 }
 
 SimContextScope::SimContextScope(LocalPlayerContext* ctx, std::uint32_t flags,
-                                 float virtualCamYaw) noexcept
-    : pushed_(ctx && sim.depth < ThreadSimState::kMaxDepth) {
-    if (pushed_) sim.stack[sim.depth++] = {ctx, flags, virtualCamYaw};
+                                 float virtualCamYaw, bool enabled) noexcept
+    : previous_(sim.scope), executor_(ctx), flags_(flags), virtual_cam_yaw_(virtualCamYaw), enabled_(enabled) {
+    if (!enabled_) return;
+    if (!previous_) {
+        sim.view_focus = PlayerContextRef(g_focus.GetViewFocusContext());
+        sim.control_focus = PlayerContextRef(g_focus.GetControlFocusContext());
+    }
+    sim.scope = this;
+    banks_.Enter(executor_.Get(), sim.control_focus.Get());
 }
 
 SimContextScope::~SimContextScope() {
-    if (pushed_) --sim.depth;
-}
-
-HostSimContextScope::HostSimContextScope() noexcept
-    : scope_(sim.depth < ThreadSimState::kMaxDepth ? &g_players.Host() : nullptr) {
-    // At capacity, mask the top frame in place until this scope exits.
-    if (sim.depth == ThreadSimState::kMaxDepth && !sim.stack[sim.depth - 1U].ctx->IsHost()) {
-        auto& frame = sim.stack[sim.depth - 1U];
-        masked_ctx_ = frame.ctx;
-        frame.ctx = &g_players.Host();
+    if (!enabled_) return;
+    banks_.Leave();
+    sim.scope = previous_;
+    if (!previous_) {
+        sim.view_focus = {};
+        sim.control_focus = {};
     }
 }
 
-HostSimContextScope::~HostSimContextScope() {
-    if (masked_ctx_) sim.stack[sim.depth - 1U].ctx = masked_ctx_;
+SourceContextScope::SourceContextScope(LocalPlayerContext* source, bool enabled) noexcept
+    : previous_(sim.source), enabled_(enabled) {
+    if (enabled_) sim.source = PlayerContextRef(source);
 }
 
+SourceContextScope::~SourceContextScope() {
+    if (enabled_) sim.source = previous_;
+}
+
+MessageContextScope::MessageContextScope(LocalPlayerContext* recipient, LocalPlayerContext* source) noexcept
+    : previous_recipient_(sim.recipient),
+      source_scope_(source ? source : CurrentSimContext(), source || !CurrentSourceContext()) {
+    sim.recipient = PlayerContextRef(recipient);
+}
+
+MessageContextScope::~MessageContextScope() { sim.recipient = previous_recipient_; }
+
+HostSimContextScope::HostSimContextScope() noexcept
+    : scope_(&g_players.Host()) {}
+
 VirtualCamSimScope::VirtualCamSimScope(bool active, float yawRad) noexcept
-    : scope_(active ? CurrentAllyContext() : nullptr, kSimFlagUseVirtualCam, yawRad) {}
+    : scope_(CurrentSimContext(), kSimFlagUseVirtualCam, yawRad, active && CurrentSimContext()) {}
 
 STimeSuppressScope::STimeSuppressScope() noexcept { ++sim.stime_suppress_depth; }
 STimeSuppressScope::~STimeSuppressScope() { --sim.stime_suppress_depth; }
 
-void SetMoveSimContext(LocalPlayerContext* ctx) noexcept { sim.move_ctx = ctx; }
-void ClearMoveSimContext() noexcept { sim.move_ctx = nullptr; }
-LocalPlayerContext* CurrentMoveSimContext() noexcept { return sim.move_ctx; }
+void SetMoveSimContext(LocalPlayerContext* ctx) noexcept { sim.move_executor = PlayerContextRef(ctx); }
+void ClearMoveSimContext() noexcept { sim.move_executor = {}; }
+LocalPlayerContext* CurrentMoveSimContext() noexcept { return sim.move_executor.Get(); }
 bool IsSuppressingSTimeKill() noexcept { return sim.stime_suppress_depth > 0; }
 
 bool GetCurrentVirtualCamYaw(float& outYawRad) noexcept {
-    if (!CurrentAllyContext()) return false;
-    for (std::size_t i = sim.depth; i > 0U; --i) {
-        const auto& frame = sim.stack[i - 1U];
-        if (frame.ctx->IsHost()) break;
-        if ((frame.flags & kSimFlagUseVirtualCam) != 0U) {
-            outYawRad = frame.virtual_cam_yaw;
+    const auto* ctx = CurrentSimContext();
+    if (!ctx) return false;
+    for (auto* scope = sim.scope; scope && scope->executor_.Get() == ctx; scope = scope->previous_) {
+        if ((scope->flags_ & kSimFlagUseVirtualCam) != 0U) {
+            outYawRad = scope->virtual_cam_yaw_;
             return true;
         }
     }
     return false;
 }
 
-void SetShellDamageSourceContext(LocalPlayerContext* ctx) noexcept { sim.shell_dmg_source = ctx; }
-LocalPlayerContext* GetShellDamageSourceContext() noexcept { return sim.shell_dmg_source; }
+LocalPlayerContext* GetShellDamageSourceContext() noexcept { return sim.shell_dmg_source.Get(); }
+
+ShellDamageSourceScope::ShellDamageSourceScope(LocalPlayerContext* ctx) noexcept
+    : previous_(sim.shell_dmg_source),
+      source_scope_(ctx, ctx && (!ctx->HasWorldAuthority() || !CurrentSourceContext())) {
+    sim.shell_dmg_source = PlayerContextRef(ctx);
+}
+
+ShellDamageSourceScope::~ShellDamageSourceScope() { sim.shell_dmg_source = previous_; }
 
 } // namespace mhw_ally

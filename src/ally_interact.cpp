@@ -6,6 +6,7 @@
 #include "ally_state.h"
 #include "engine_1523.h"
 #include "game_hooks.h"
+#include "hook_engine.h"
 #include "log.h"
 
 #include <algorithm>
@@ -13,42 +14,34 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
+#include <memory>
 #include <mutex>
-#include <optional>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 namespace mhw_ally {
 namespace {
 
-std::unordered_map<const void*, std::int32_t> g_wedge_scores[kMaxLocalPlayers];
-
-double GetMonotonicSec() {
-    return static_cast<double>(GetTickCount64()) * 0.001;
-}
-
-float ReadUGm000RespawnSec(const void* gm) {
-    if (!gm) return 0.0f;
-    // Verified from uGm000::PostInit (0x141CF20C0) & uGm000_246 (0x1404E7640):
-    // gm+0x8E8 holds pop_base.ppm respawn duration (1.0s in st504, 60-300s in field; 0.0f on one-shot drops).
-    const float raw = CRefAt<float>(gm, 0x8E8U);
-    if (!std::isfinite(raw) || raw <= 0.0f) {
-        return 0.0f;
-    }
-    return std::clamp(raw, 0.5f, 300.0f);
-}
-
-struct FastTravelMsg48 {
-    void*         vft;         // +0x00: kRvaVftMsgFastTravel48 (0x30BBCF8U)
-    std::uint64_t unk08;       // +0x08: 0
-    float         destPos[4];  // +0x10: x, y, z, 0
-    float         destQuat[4]; // +0x20: x, y, z, w
-    std::int32_t  mode;        // +0x30: 7 = Farcaster camp, 5 = st202
-    std::uint32_t pad34;       // +0x34: 0
+struct WedgeScore {
+    PlayerContextRef owner;
+    std::uint32_t entry_id;
+    std::int32_t score;
 };
-static_assert(sizeof(FastTravelMsg48) == 0x38U, "FastTravelMsg48 layout mismatch");
+std::mutex g_wedge_mutex;
+std::unordered_map<void*, std::array<WedgeScore, kMaxLocalPlayers>> g_wedge_scores;
+std::atomic<void*> g_pending_gimmick_broadcast{nullptr};
+std::recursive_mutex g_life_ride_mutex;
+struct BatteryOperators {
+    const void* battery;
+    std::array<PlayerContextRef, 4> seats;
+};
+thread_local const BatteryOperators* g_battery_operators = nullptr;
+
+struct CampSelection {
+    PlayerContextRef owner;
+    alignas(4) std::array<std::uint8_t, 0x1C0U> operand{};
+};
+CampSelection g_camp_selection[kMaxLocalPlayers];
 
 struct CriticalSectionGuard {
     LPCRITICAL_SECTION cs = nullptr;
@@ -66,65 +59,12 @@ struct CriticalSectionGuard {
     CriticalSectionGuard& operator=(const CriticalSectionGuard&) = delete;
 };
 
-void ResetSActBtnHistoryLocked(LocalPlayerContext& ctx) {
-    RefAt<std::uint64_t>(ctx.interact.sactbtn_tail.regionA, kOffSActBtnPrevCount - kOffSActBtnPerPlayerA) = 0;
-    RefAt<void*>(ctx.interact.sactbtn_tail.regionA, kOffSActBtnPrevSelected - kOffSActBtnPerPlayerA) = nullptr;
-    ++ctx.interact.sactbtn_history_gen;
-}
-
-void ResetAllySActBtnHistory(LocalPlayerContext& ctx) {
-    std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-    ResetSActBtnHistoryLocked(ctx);
-}
-
-void ClearSActBtnSelection(LocalPlayerContext& ctx, bool keepKind = false) {
-    ResetAllySActBtnHistory(ctx);
-    if (!keepKind) ctx.telemetry.last_interact_kind.store(kInteractNone, std::memory_order_relaxed);
-}
-
-void HideSActBtnHudForViewedAlly(const LocalPlayerContext& ctx, const void* sActBtn) {
-    if (&ctx != g_focus.GetViewFocusContext() || !g_focus.IsViewingAlly()) return;
-    void* hud = CRefAt<void*>(sActBtn, kOffSActBtnHud);
-    void* unit = hud ? CRefAt<void*>(hud, 0x30U) : nullptr;
-    if (IsUnitLive(unit)) RefAt<std::uint32_t>(unit, 0x14U) &= ~0x10U;
-}
-
-std::uint32_t NextPrivateRand32Locked(LocalPlayerContext& ctx, const void* saltPtr) {
-    // Decode the stored state so Slot 1 keeps its original random sequence.
-    constexpr std::uint64_t kStateMask = 0x9E3779B97F4A7C15ULL;
-    const auto salt = reinterpret_cast<std::uintptr_t>(saltPtr) + kStateMask;
-    std::uint64_t x = ctx.interact.rng_state ^ kStateMask ^ salt;
-    if (x == 0ULL) {
-        x = 0xD1B54A32D192ED03ULL;
-    }
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    ctx.interact.rng_state = x ^ kStateMask;
-    return static_cast<std::uint32_t>((x * 0x2545F4914F6CDD1DULL) >> 32);
-}
-
 std::uint32_t GetUnitMsgId(const void* msg) {
     if (!msg) return 0xFFFFFFFFU;
     void** vft = CRefAt<void**>(msg, 0U);
     if (!vft || !vft[1]) return 0xFFFFFFFFU;
     using FnGetMsgId_t = std::uint32_t(__fastcall*)(const void*);
     return reinterpret_cast<FnGetMsgId_t>(vft[1])(msg);
-}
-
-bool IsUnitByDti(const void* unit, std::uintptr_t targetDtiRva) {
-    if (!unit || !g_base) return false;
-    void** vft = CRefAt<void**>(unit, 0U);
-    if (!vft || !vft[4]) return false;
-    using FnGetDti_t = void*(__fastcall*)(const void*);
-    void* dti = reinterpret_cast<FnGetDti_t>(vft[4])(unit);
-    const void* targetDti = reinterpret_cast<const void*>(g_base + targetDtiRva);
-    for (int hop = 0; dti && hop < 16; ++hop, dti = CRefAt<void*>(dti, 0x20U)) {
-        if (dti == targetDti) {
-            return true;
-        }
-    }
-    return false;
 }
 
 bool IsUnitWedgeBeetle(const void* unit) {
@@ -145,12 +85,42 @@ bool IsUnitUGm063(const void* unit) {
     return IsUnitByDti(unit, kRvaDtiUGm063);
 }
 
-bool IsUnitUGm063_200(const void* unit) {
-    if (!unit || !g_base) return false;
-    if (CRefAt<const void*>(unit, 0U) == reinterpret_cast<const void*>(g_base + kRvaVftUGm063_200)) {
-        return true;
+
+bool IsUnitGimmick(const void* unit) {
+    return IsUnitByDti(unit, kRvaDtiUGimmick);
+}
+
+bool IsCampWingdrake(const void* unit) {
+    return IsUnitUGm063(unit) && CRefAt<std::uint32_t>(unit, kOffUGimmickSpecialType) == 0xA8U;
+}
+
+bool IsWorldServiceGimmick(const void* unit) {
+    constexpr std::uintptr_t kServiceDtis[] = {
+        kRvaDtiUGm001_900, kRvaDtiUGm001_901,
+        kRvaDtiUGm004, kRvaDtiUGm005, kRvaDtiUGm006, kRvaDtiUGm007,
+        kRvaDtiUGm013, kRvaDtiUGm013Null, kRvaDtiUGm013_009,
+        kRvaDtiUGm013_200, kRvaDtiUGm013_202, kRvaDtiUGm013_204,
+        kRvaDtiUGm030,
+        kRvaDtiUGm900, kRvaDtiUGm901, kRvaDtiUGm902, kRvaDtiUGm903,
+        kRvaDtiUGm903_200, kRvaDtiUGm903_201,
+        kRvaDtiUGm904, kRvaDtiUGm905, kRvaDtiUGm906, kRvaDtiUGm907, kRvaDtiUGm908,
+        kRvaDtiUGmFurniture,
+    };
+    for (const auto dti : kServiceDtis) {
+        if (IsUnitByDti(unit, dti)) return true;
     }
-    return IsUnitByDti(unit, kRvaDtiUGm063_200);
+    const auto subtype = CRefAt<std::uint32_t>(unit, 0x8C8U);
+    if (subtype == 0x1F7U || subtype == 0x1FBU || subtype == 0x1FFU) return true;
+    const auto actionType = CRefAt<std::uint32_t>(unit, 0x910U);
+    return actionType == 0x05U || actionType == 0x13U || actionType == 0x14U;
+}
+
+bool IsStageGimmick(const void* unit) {
+    if (!IsUnitGimmick(unit) || IsUnitUGm000(unit) || IsCampWingdrake(unit) ||
+        IsWorldServiceGimmick(unit)) {
+        return false;
+    }
+    return true;
 }
 
 bool IsUnitUEmDetachParts(const void* unit) {
@@ -176,257 +146,85 @@ LocalPlayerContext* FindInteractionSender(const void* msg, std::uint32_t msgId) 
         const void* hitInfo = CRefAt<void*>(msg, 0x10U);
         if (!hitInfo) return nullptr;
         const void* overlap = CRefAt<void*>(hitInfo, 0x20U);
-        if (auto* ctx = g_players.FindAllyByPlayer(overlap)) return ctx;
+        if (auto* ctx = g_players.FindActiveAllyByPlayer(overlap); ctx && IsUnitLive(overlap)) return ctx;
         auto* ctx = g_players.FindAllyByCam(overlap);
         return ctx && IsUnitLive(overlap) ? ctx : nullptr;
     }
     if (msgId == 0x0DU || msgId == 0x0EU || msgId == 0x0FU || msgId == 0x46U) {
-        return g_players.FindAllyByPlayer(CRefAt<void*>(msg, 8U));
+        const auto* player = CRefAt<void*>(msg, 8U);
+        return IsUnitLive(player) ? g_players.FindActiveAllyByPlayer(player) : nullptr;
     }
     return nullptr;
 }
 
-void CheckAllyPassiveObjectSafe(LocalPlayerContext& ctx, const void* livePo, bool forceActive = false) {
-    alignas(16) std::uint8_t poCopy[0x80U];
-    std::memcpy(poCopy, livePo, sizeof(poCopy));
-    if (forceActive) poCopy[0x78U] = 1U;
-    std::memset(poCopy + 0x20U, 0, 0x10U);
-    poCopy[0x7AU] = 0U;
-    poCopy[0x7BU] = 0U;
-
-    SimContextScope execScope(&ctx);
-    EngineFn<FnVoidPtr_t>(g_base, kRvaFnPassiveObjectCheck)(poCopy);
+bool IsBackgroundHover(const void* msg) {
+    return g_players.FindByPlayer(CRefAt<void*>(msg, 8U)) != CurrentViewFocusContext();
 }
 
-std::uint64_t CarvePassiveObjectCount(const void* hag) {
-    return std::min<std::uint64_t>(CRefAt<std::uint64_t>(hag, 0xA10U), 16ULL);
+struct PickSeed {
+    NativePickData data;
+    std::uint64_t generation;
+};
+
+std::mutex g_pick_seed_mutex;
+std::unordered_map<const void*, PickSeed> g_pick_seeds;
+std::uint64_t g_pick_generation = 0;
+thread_local LocalPlayerContext* g_loot_roller = nullptr;
+thread_local const void* g_carve_commit_unit = nullptr;
+
+PickSeed ReadPickSeed(const void* native) {
+    std::lock_guard<std::mutex> lock(g_pick_seed_mutex);
+    if (const auto it = g_pick_seeds.find(native); it != g_pick_seeds.end()) return it->second;
+    PickSeed seed{{}, ++g_pick_generation};
+    std::memcpy(seed.data.data.data(), native, seed.data.data.size());
+    return g_pick_seeds.emplace(native, seed).first->second;
 }
 
-const std::uint8_t* CarvePassiveObject(const void* hag, std::uint64_t index) {
-    return static_cast<const std::uint8_t*>(hag) + 0x20U + index * 0xA0U;
+std::shared_ptr<LocalPickData> PickFor(LocalPlayerContext& actor, const void* native, const PickSeed& seed) {
+    std::lock_guard<std::mutex> lock(actor.interact.loot_mutex);
+    auto& state = actor.interact.loot[native];
+    if (!state || state->generation != seed.generation) {
+        state = std::make_shared<LocalPickData>();
+        state->pick = seed.data;
+        state->generation = seed.generation;
+    }
+    return state;
 }
 
-void CheckAllyEmPopHolderSafe(LocalPlayerContext& ctx, const void* hag, std::uint32_t carveType) {
-    if (EngineFn<FnEmPopHolderCanCarve_t>(g_base, kRvaFnEmPopHolderCanCarve)(
-            const_cast<void*>(hag), carveType) == 0U) {
-        return;
-    }
-    const auto count = CarvePassiveObjectCount(hag);
-    for (std::uint64_t i = 0; i < count; ++i) {
-        const auto* po = CarvePassiveObject(hag, i);
-        if (CRefAt<std::uint32_t>(po, 0x80U) == carveType) CheckAllyPassiveObjectSafe(ctx, po);
-    }
+bool HasPick(const void* pick) {
+    return CRefAt<std::uint8_t>(pick, 0xE0U) != 0U || CRefAt<std::int32_t>(pick, 0xDCU) > 0;
 }
 
-std::int32_t ReadPopPickDataInitialQuota(const void* popPickData, std::int32_t remOverride, std::uint8_t infOverride) {
-    const std::uint8_t isInf = (infOverride != 0U) ? infOverride : CRefAt<std::uint8_t>(popPickData, 0xE0U);
-    if (isInf != 0U) {
-        return -1;
+struct PickEntry {
+    std::uint32_t item = 0;
+    std::uint32_t count = 0;
+    std::uint32_t animation = 0;
+};
+
+class ActorLootRoll {
+public:
+    explicit ActorLootRoll(LocalPlayerContext& actor) : previous_(std::exchange(g_loot_roller, &actor)) {}
+    ~ActorLootRoll() { g_loot_roller = previous_; }
+
+private:
+    LocalPlayerContext* previous_;
+};
+
+struct GatherRequest {
+    void* gimmick;
+    LocalPickData& state;
+};
+thread_local GatherRequest* g_gather_request = nullptr;
+
+constexpr std::uint32_t kActorGatherBits = (1U << 3) | (1U << 4) | (1U << 8) | (1U << 9);
+
+void* ResolvePickupData(void* native) {
+    if (g_gather_request &&
+        static_cast<std::uint8_t*>(g_gather_request->gimmick) + kOffUGm000PopPickData == native) {
+        return g_gather_request->state.pick.data.data();
     }
-    std::int32_t rem = (remOverride > 0) ? remOverride : CRefAt<std::int32_t>(popPickData, 0xDCU);
-    if (rem <= 0) {
-        const std::uint64_t ringCnt = CRefAt<std::uint64_t>(popPickData, 0xD0U);
-        rem = (ringCnt > 0ULL && ringCnt <= 16ULL) ? static_cast<std::int32_t>(ringCnt) : 1;
-    }
-    return rem;
+    return native;
 }
-
-void SnapshotPopPickDataLocked(NodeQuota& quota, const void* popPickData,
-                               std::int32_t remOverride, std::uint8_t infOverride,
-                               float respawnSec = 0.0f) {
-    quota.remaining         = ReadPopPickDataInitialQuota(popPickData, remOverride, infOverride);
-    quota.picks_done        = 0U;
-    quota.snapshot_count    = 0U;
-    quota.saw_host_depleted = false;
-    quota.depleted_time_sec = -1.0;
-    quota.respawn_sec       = respawnSec;
-
-    if (!popPickData || CRefAt<std::uint8_t>(popPickData, 0xE0U) != 0U) {
-        return;
-    }
-    const std::uint64_t ringCnt = CRefAt<std::uint64_t>(popPickData, 0xD0U);
-    const std::uint64_t head    = CRefAt<std::uint64_t>(popPickData, 0xC8U);
-    if (ringCnt > 0ULL && ringCnt <= 16ULL && head < 16ULL) {
-        std::uint32_t n = 0U;
-        for (std::uint64_t k = 0ULL; k < ringCnt && n < 16U; ++k) {
-            const std::uint64_t slot = (head + k) % 16ULL;
-            const std::size_t   off  = 0x08U + static_cast<std::size_t>(slot) * 0x0CU;
-            const std::int32_t  id   = CRefAt<std::int32_t>(popPickData, off + 0U);
-            const std::uint32_t cnt  = CRefAt<std::uint32_t>(popPickData, off + 4U);
-            if (id > 0 && cnt > 0U) {
-                quota.snapshot_items[n].item_id = static_cast<std::uint32_t>(id);
-                quota.snapshot_items[n].count   = cnt;
-                ++n;
-            }
-        }
-        quota.snapshot_count = n;
-    }
-}
-
-bool RollItemLotteryPrivateLocked(LocalPlayerContext& ctx, const void* lottery, const void* saltPtr,
-                                  std::uint32_t& outItemId, std::uint32_t& outCount) {
-    if (!lottery) return false;
-    // Verified layout from cItemLottery::getRandomEntry (0x1418988B0):
-    //   +0x08: uint16_t mItemIds[10]
-    //   +0x1C: uint8_t  mCounts[10]
-    //   +0x26: uint8_t  mWeights[10]
-    //   +0x30: uint8_t  mCarveAnims[10]
-    std::uint32_t weights[10] = {};
-    std::uint32_t totalWeight = 0U;
-    for (std::size_t i = 0; i < 10U; ++i) {
-        weights[i]   = CRefAt<std::uint8_t>(lottery, 0x26U + i);
-        totalWeight += weights[i];
-    }
-    if (totalWeight == 0U) {
-        return false;
-    }
-    const std::uint32_t roll = NextPrivateRand32Locked(ctx, saltPtr) % totalWeight;
-    std::size_t chosen = 0U;
-    std::uint32_t accum = 0U;
-    for (std::size_t i = 0; i < 10U; ++i) {
-        accum += weights[i];
-        if (roll < accum) {
-            chosen = i;
-            break;
-        }
-    }
-    const std::uint32_t itemId = CRefAt<std::uint16_t>(lottery, 0x08U + chosen * 2U);
-    const std::uint32_t count  = CRefAt<std::uint8_t>(lottery, 0x1CU + chosen);
-    if (itemId > 0U && count > 0U) {
-        outItemId = itemId;
-        outCount  = count;
-        return true;
-    }
-    return false;
-}
-
-bool EnsureAndCheckQuota(LocalPlayerContext& ctx, std::unordered_map<const void*, NodeQuota>& map,
-                         const void* key,
-                         const void* popPickData,
-                         std::int32_t remOverride,
-                         std::uint8_t infOverride,
-                         bool hostActiveNow,
-                         bool allowRespawnRefresh,
-                         float respawnSec = 0.0f) {
-    std::lock_guard<std::mutex> lock(ctx.interact.quota_mutex);
-    auto it = map.find(key);
-    if (it == map.end()) {
-        if (!hostActiveNow) {
-            return false;
-        }
-        NodeQuota q{};
-        SnapshotPopPickDataLocked(q, popPickData, remOverride, infOverride, respawnSec);
-        map.emplace(key, q);
-        return q.remaining != 0;
-    }
-    if (!hostActiveNow) {
-        it->second.saw_host_depleted = true;
-    } else if (allowRespawnRefresh) {
-        bool shouldRefresh = it->second.saw_host_depleted;
-        if (!shouldRefresh && it->second.remaining == 0) {
-            const float effRespawn = (it->second.respawn_sec > 0.0f) ? it->second.respawn_sec : respawnSec;
-            if (effRespawn > 0.0f) {
-                const double nowSec = GetMonotonicSec();
-                if (it->second.depleted_time_sec < 0.0) {
-                    it->second.depleted_time_sec = nowSec;
-                    it->second.respawn_sec       = effRespawn;
-                } else if ((nowSec - it->second.depleted_time_sec) >= static_cast<double>(effRespawn)) {
-                    shouldRefresh = true;
-                }
-            }
-        }
-        if (shouldRefresh) {
-            // Gathering/slinger node respawned (either host-observed or independent ally respawn timer) -> refresh quota.
-            SnapshotPopPickDataLocked(it->second, popPickData, remOverride, infOverride, respawnSec);
-        }
-    }
-    return it->second.remaining != 0;
-}
-
-bool TryConsumePrivateQuotaAndResolveItem(LocalPlayerContext& ctx, std::unordered_map<const void*, NodeQuota>& map,
-                                          const void* key,
-                                          const void* popPickData,
-                                          std::int32_t remOverride,
-                                          std::uint8_t infOverride,
-                                          std::uint32_t& outItemId,
-                                          std::uint32_t& outCount,
-                                          std::int32_t& outRemaining,
-                                          float respawnSec = 0.0f) {
-    outItemId    = 0U;
-    outCount     = 0U;
-    outRemaining = 0;
-
-    std::lock_guard<std::mutex> lock(ctx.interact.quota_mutex);
-    auto [it, inserted] = map.emplace(key, NodeQuota{});
-    if (inserted) {
-        SnapshotPopPickDataLocked(it->second, popPickData, remOverride, infOverride, respawnSec);
-    }
-    if (it->second.remaining == 0) {
-        return false;
-    }
-
-    const std::uint32_t pickIdx = it->second.picks_done++;
-    if (it->second.remaining > 0) {
-        --it->second.remaining;
-        if (it->second.remaining == 0) {
-            it->second.depleted_time_sec = GetMonotonicSec();
-            it->second.respawn_sec       = (respawnSec > 0.0f) ? respawnSec : it->second.respawn_sec;
-        }
-    }
-    outRemaining = it->second.remaining;
-
-    // 1) Infinite lottery node (popPick+0xE0 != 0 && *(cItemLottery**)(popPick+0xE8) != nullptr)
-    if (popPickData && CRefAt<std::uint8_t>(popPickData, 0xE0U) != 0U) {
-        const void* lottery = CRefAt<const void*>(popPickData, 0xE8U);
-        if (lottery && RollItemLotteryPrivateLocked(ctx, lottery, key, outItemId, outCount)) {
-            return true;
-        }
-        return true;
-    }
-
-    // 2) Finite snapshotted ring buffer (immune to host pops shifting head/ringCnt)
-    if (it->second.snapshot_count > 0U) {
-        const std::size_t idx = static_cast<std::size_t>(pickIdx % it->second.snapshot_count);
-        outItemId = it->second.snapshot_items[idx].item_id;
-        outCount  = it->second.snapshot_items[idx].count;
-        return true;
-    }
-
-    // 3) Live ring-buffer fallback (if inserted late while host still has entries)
-    if (popPickData) {
-        const std::uint64_t ringCnt = CRefAt<std::uint64_t>(popPickData, 0xD0U);
-        const std::uint64_t head    = CRefAt<std::uint64_t>(popPickData, 0xC8U);
-        if (ringCnt > 0ULL && ringCnt <= 16ULL && head < 16ULL) {
-            const std::uint64_t slot = (head + (static_cast<std::uint64_t>(pickIdx) % ringCnt)) % 16ULL;
-            const std::size_t   off  = 0x08U + static_cast<std::size_t>(slot) * 0x0CU;
-            const std::int32_t  id   = CRefAt<std::int32_t>(popPickData, off + 0U);
-            const std::uint32_t cnt  = CRefAt<std::uint32_t>(popPickData, off + 4U);
-            if (id > 0 && cnt > 0U) {
-                outItemId = static_cast<std::uint32_t>(id);
-                outCount  = cnt;
-            }
-        }
-    }
-    return true;
-}
-
-void ReadWorldPosWithFallback(const void* primaryVec, const void* ownerUnit, float outPos[3]) {
-    if (primaryVec) {
-        const float x = CRefAt<float>(primaryVec, 0U);
-        const float y = CRefAt<float>(primaryVec, 4U);
-        const float z = CRefAt<float>(primaryVec, 8U);
-        if (x != 0.0f || y != 0.0f || z != 0.0f) {
-            outPos[0] = x;
-            outPos[1] = y;
-            outPos[2] = z;
-            return;
-        }
-    }
-    outPos[0] = CRefAt<float>(ownerUnit, kOffUPlayerPos + 0U);
-    outPos[1] = CRefAt<float>(ownerUnit, kOffUPlayerPos + 4U);
-    outPos[2] = CRefAt<float>(ownerUnit, kOffUPlayerPos + 8U);
-}
-
 bool IsUGm000SpecialNonPouch(const void* gm) {
     const std::int32_t pickItem = CRefAt<std::int32_t>(gm, kOffUGm000PickItem);
     return (static_cast<std::uint32_t>(pickItem - 0x290) < 3U)
@@ -441,158 +239,6 @@ bool IsUGm000SlingerNode(const void* gm) {
     // gm+0x281 (field511_0x268.field_0x19) == 1 exclusively marks slinger stone/pod nodes
     // (+0xDC0 = slinger ammo ID 0..0x1D, +0xDD8 = count).
     return CRefAt<std::uint8_t>(gm, 0x281U) == 1U && CRefAt<std::uint32_t>(gm, 0xDC0U) < 0x1EU;
-}
-
-bool HasUGm000HostDrops(const void* gm) {
-    const std::uint8_t* popPick = reinterpret_cast<const std::uint8_t*>(gm) + kOffUGm000PopPickData;
-    if (CRefAt<std::uint8_t>(popPick, 0xE0U) != 0U ||
-        CRefAt<std::int32_t>(popPick, 0xDCU) > 0 ||
-        CRefAt<std::uint64_t>(popPick, 0xD0U) > 0ULL) {
-        return true;
-    }
-    // Non-mPopPickData uGm000 fallback (matches 0x141CF37E0 L213-224: regular mPickItem>0 or slinger mGetNum>0)
-    const std::int32_t  pickItem = CRefAt<std::int32_t>(gm, kOffUGm000PickItem);
-    const std::uint32_t getNum   = CRefAt<std::uint32_t>(gm, kOffUGm000GetNum);
-    if (pickItem > 0 && getNum > 0U) {
-        return true;
-    }
-    return IsUGm000SlingerNode(gm);
-}
-
-void BasisRowsToQuaternion(const float rx[3], const float ry[3], const float rz[3], float outQ[4]) {
-    // Convert orthonormal row-basis (X=rx, Y=ry, Z=rz) to unit quaternion (x, y, z, w).
-    // Matches MT Framework row-vector convention used by 0x14028DFC0.
-    const float m00 = rx[0], m01 = rx[1], m02 = rx[2];
-    const float m10 = ry[0], m11 = ry[1], m12 = ry[2];
-    const float m20 = rz[0], m21 = rz[1], m22 = rz[2];
-    const float trace = m00 + m11 + m22;
-    float qx = 0.0f, qy = 0.0f, qz = 0.0f, qw = 1.0f;
-
-    if (trace > 0.0f) {
-        const float s = std::sqrt(trace + 1.0f) * 2.0f;
-        qw = 0.25f * s;
-        qx = (m12 - m21) / s;
-        qy = (m20 - m02) / s;
-        qz = (m01 - m10) / s;
-    } else if (m00 > m11 && m00 > m22) {
-        const float s = std::sqrt(std::max(1e-6f, 1.0f + m00 - m11 - m22)) * 2.0f;
-        qw = (m12 - m21) / s;
-        qx = 0.25f * s;
-        qy = (m01 + m10) / s;
-        qz = (m20 + m02) / s;
-    } else if (m11 > m22) {
-        const float s = std::sqrt(std::max(1e-6f, 1.0f + m11 - m00 - m22)) * 2.0f;
-        qw = (m20 - m02) / s;
-        qx = (m01 + m10) / s;
-        qy = 0.25f * s;
-        qz = (m12 + m21) / s;
-    } else {
-        const float s = std::sqrt(std::max(1e-6f, 1.0f + m22 - m00 - m11)) * 2.0f;
-        qw = (m01 - m10) / s;
-        qx = (m20 + m02) / s;
-        qy = (m12 + m21) / s;
-        qz = 0.25f * s;
-    }
-
-    const float lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
-    if (lenSq > 1e-6f) {
-        const float invL = 1.0f / std::sqrt(lenSq);
-        outQ[0] = qx * invL;
-        outQ[1] = qy * invL;
-        outQ[2] = qz * invL;
-        outQ[3] = qw * invL;
-    } else {
-        outQ[0] = 0.0f;
-        outQ[1] = 0.0f;
-        outQ[2] = 0.0f;
-        outQ[3] = 1.0f;
-    }
-}
-
-void CommitAllyUGm000Pickup(LocalPlayerContext& ctx, void* gm) {
-    const void* popPick   = reinterpret_cast<const std::uint8_t*>(gm) + kOffUGm000PopPickData;
-    const float respawnSec = ReadUGm000RespawnSec(gm);
-    std::uint32_t itemId  = 0U;
-    std::uint32_t itemCnt = 0U;
-    std::int32_t  rem     = 0;
-    if (!TryConsumePrivateQuotaAndResolveItem(ctx, ctx.interact.gm_quotas, gm, popPick, 0, 0U, itemId, itemCnt, rem, respawnSec)) {
-        return;
-    }
-
-    const bool isSlinger = IsUGm000SlingerNode(gm);
-    if (isSlinger) {
-        ctx.interact.has_picked_slinger = true;
-        Logf("[INTERACT] Ally picked slinger node uGm000=%p (slingerId=%u, allyRem=%d; host untouched).",
-             gm, static_cast<unsigned>(CRefAt<std::uint32_t>(gm, 0xDC0U)), rem);
-    } else if (!IsUGm000SpecialNonPouch(gm)) {
-        if (itemId == 0U || itemCnt == 0U) {
-            const std::int32_t  pickItem = CRefAt<std::int32_t>(gm, kOffUGm000PickItem);
-            const std::uint32_t getNum   = CRefAt<std::uint32_t>(gm, kOffUGm000GetNum);
-            if (pickItem > 0 && getNum > 0U) {
-                itemId  = static_cast<std::uint32_t>(pickItem);
-                itemCnt = getNum;
-            }
-        }
-        if (itemId > 0U && itemCnt > 0U && ctx.policy.use_virtual_pouch.load(std::memory_order_relaxed)) {
-            ctx.inventory.pouch.Modify(itemId, static_cast<std::int32_t>(itemCnt));
-        }
-        Logf("[INTERACT] Ally gathered item=%u x%u from uGm000=%p (allyRem=%d; host untouched).",
-             static_cast<unsigned>(itemId), static_cast<unsigned>(itemCnt), gm, rem);
-    } else {
-        Logf("[INTERACT] Ally picked special node uGm000=%p (allyRem=%d; host untouched).", gm, rem);
-    }
-    ctx.telemetry.scene_pickups.fetch_add(1, std::memory_order_relaxed);
-}
-
-bool HandleAllyCarveUnitOnMessage(void* unit, std::size_t hagOff, const char* unitTag, void* msg) {
-    if (!unit || !msg) return false;
-    const std::uint32_t msgId = GetUnitMsgId(msg);
-    auto* sender = FindInteractionSender(msg, msgId);
-    if (!sender) return false;
-    auto& ctx = *sender;
-    if (msgId == 0x0DU) {
-        // 0x0D = hover HUD; pass through only when the sender Ally is the viewed player.
-        return !(sender == g_focus.GetViewFocusContext() && CurrentAllyContext() == sender);
-    }
-    if (msgId == 0x0FU || msgId == 0x46U) {
-        return true;
-    }
-
-    if (msgId == 0x0EU) {
-        const std::uint8_t* hag     = reinterpret_cast<const std::uint8_t*>(unit) + hagOff;
-        const std::uint8_t* popPick = hag + 0xA20U;
-        const std::int32_t  remCarv = CRefAt<std::int32_t>(hag, 0xAFCU);
-        const std::uint8_t  infCarv = CRefAt<std::uint8_t>(hag, 0xB00U);
-        std::uint32_t itemId  = 0U;
-        std::uint32_t itemCnt = 0U;
-        std::int32_t  rem     = 0;
-        if (TryConsumePrivateQuotaAndResolveItem(ctx, ctx.interact.carve_quotas, unit, popPick, remCarv, infCarv,
-                                                 itemId, itemCnt, rem)) {
-            if (itemId > 0U && itemCnt > 0U && ctx.policy.use_virtual_pouch.load(std::memory_order_relaxed)) {
-                ctx.inventory.pouch.Modify(itemId, static_cast<std::int32_t>(itemCnt));
-            }
-            ctx.telemetry.scene_carves.fetch_add(1, std::memory_order_relaxed);
-            Logf("[INTERACT] Ally carved item=%u x%u from %s=%p (allyRem=%d; host untouched).",
-                 static_cast<unsigned>(itemId), static_cast<unsigned>(itemCnt), unitTag, unit, rem);
-        }
-        return true;
-    }
-
-    if (msgId == 0x2EU) {
-        const auto* hag = static_cast<const std::uint8_t*>(unit) + hagOff;
-        const auto* hitInfo = CRefAt<void*>(msg, 0x10U);
-        const auto* srcNode = hitInfo ? CRefAt<void*>(hitInfo, 0x80U) : nullptr;
-        const auto tag = srcNode ? CRefAt<std::uint32_t>(srcNode, 0x28U) : 0U;
-        if (hagOff == kOffUEmDetachHagitori) {
-            CheckAllyEmPopHolderSafe(ctx, hag, 0U);
-        } else if (tag == 1U) {
-            CheckAllyPassiveObjectSafe(ctx, static_cast<const std::uint8_t*>(unit) + kOffUEnemyLifeRideMgr + 0x40U);
-        } else {
-            CheckAllyEmPopHolderSafe(ctx, hag, (tag >= 2U && tag <= 4U) ? tag : 0U);
-        }
-        return true;
-    }
-    return false;
 }
 
 struct InteractPolicy {
@@ -625,148 +271,32 @@ InteractPolicy ResolveInteractPolicy(LocalPlayerContext& ctx, const AllyFrameInp
     }
 }
 
-struct InteractAim {
-    float pos[3];
-    const void* currentBeetle;
-};
-
-InteractAim ReadInteractAim(const void* ally) {
-    InteractAim aim{};
-    ReadWorldPosWithFallback(nullptr, ally, aim.pos);
-    aim.currentBeetle = CRefAt<std::uint32_t>(ally, 0xE5C0U) != 0U ? CRefAt<void*>(ally, 0xE4F0U) : nullptr;
-    return aim;
-}
-
-bool IsWithinSupplementRange(const float pos[3], const InteractAim& aim, float maxXZ, float maxY) {
-    const float dx = pos[0] - aim.pos[0];
-    const float dz = pos[2] - aim.pos[2];
-    return dx * dx + dz * dz <= maxXZ * maxXZ && std::fabs(pos[1] - aim.pos[1]) <= maxY;
-}
-
-struct TrackedOwners {
-    const void* owners[32]{};
-    std::size_t count = 0;
-
-    bool Contains(const void* owner) const {
-        return std::find(owners, owners + count, owner) != owners + count;
-    }
-};
-
-TrackedOwners SnapshotTrackedOwners(LocalPlayerContext& ctx) {
-    TrackedOwners tracked{};
-    std::lock_guard<std::mutex> lock(ctx.interact.quota_mutex);
-    for (const auto* quotas : {&ctx.interact.gm_quotas, &ctx.interact.carve_quotas}) {
-        for (const auto& [owner, quota] : *quotas) {
-            if (tracked.count == std::size(tracked.owners)) return tracked;
-            if (quota.remaining != 0 && !tracked.Contains(owner)) tracked.owners[tracked.count++] = owner;
-        }
-    }
-    return tracked;
-}
-
-struct SceneCandidate {
-    std::uint32_t entryId = 0;
-    void* owner = nullptr;
-    const std::uint8_t* hag = nullptr;
+struct CandidateType {
     AllyInteractKind kind = kInteractNone;
-    bool hostActive = false;
-    float pos[3]{};
+    std::uint32_t mask = MHW_ALLY_INTERACT_MASK_ALL;
 };
 
-const std::uint8_t* FindCarvePassiveObject(const void* hag, std::uint32_t entryId) {
-    const auto count = CarvePassiveObjectCount(hag);
-    for (std::uint64_t i = 0; i < count; ++i) {
-        const auto* po = CarvePassiveObject(hag, i);
-        if (CRefAt<std::uint32_t>(po, 0x70U) == entryId) return po;
+CandidateType ClassifyCandidate(const LocalPlayerContext& actor, const void* actorPlayer,
+                                const void* owner, std::uint32_t priority, std::uint32_t slot) {
+    if (IsUnitUGm000(owner)) {
+        return {kInteractGather, IsUGm000SlingerNode(owner) ? MHW_ALLY_INTERACT_MASK_SLINGER
+                                                           : MHW_ALLY_INTERACT_MASK_GATHER};
     }
-    return nullptr;
-}
-
-bool EnemyIsDead(void* enemy) {
-    return EngineFn<FnUEnemyIsDead_t>(g_base, kRvaFnUEnemyIsDead)(enemy) != 0U;
-}
-
-bool CanUseCampWingdrake(const void* owner) {
-    const auto stageGate = CRefAt<std::int32_t>(owner, kOffUGm063QuestStageGate);
-    const void* quest = ReadGlobalPtr(g_base, kRvaGlobalSQuest);
-    return stageGate < 0 || !quest || stageGate < CRefAt<std::int32_t>(quest, 0x2A340U);
-}
-
-bool ClassifyCandidate(const void* entry, const PushedCand* pushed, const InteractPolicy& policy,
-                       const InteractAim& aim, const TrackedOwners& tracked, const void* ally,
-                       SceneCandidate& candidate) {
-    void* owner = CRefAt<void*>(entry, 0x40U);
-    if (!owner || owner == ally || !IsUnitLive(owner)) return false;
-    const auto msgType = CRefAt<std::uint32_t>(entry, 0x88U);
-    const auto prio = CRefAt<std::uint32_t>(entry, 0x80U);
-    const auto* unit = static_cast<const std::uint8_t*>(owner);
-    candidate.owner = owner;
-    candidate.entryId = CRefAt<std::uint32_t>(entry, 0x8CU);
-
-    if (pushed) std::copy_n(pushed->pos, 3, candidate.pos);
-    if (msgType == 5U && prio == 0x0BU && pushed && policy.Allows(MHW_ALLY_INTERACT_MASK_WINGDRAKE) &&
-        IsUnitEnemy(owner) &&
-        IsWingdrakeMonsterId(EngineFn<FnMonsterGetId_t>(g_base, kRvaFnMonsterGetId)(owner)) &&
-        !EnemyIsDead(owner) && !IsUnitLive(CRefAt<void*>(owner, kOffUEnemyLifeRideMgr + 0x20U))) {
-        candidate.kind = kInteractWingdrake;
-        return true;
-    }
-
-    if (msgType == 3U && !IsUnitEnemy(owner)) {
-        if (pushed && policy.Allows(MHW_ALLY_INTERACT_MASK_CAMP_WINGDRAKE) && IsUnitUGm063(owner) &&
-            CRefAt<std::uint32_t>(owner, kOffUGimmickSpecialType) == 0xA8U && CanUseCampWingdrake(owner)) {
-            candidate.kind = kInteractCampWingdrake;
-            return true;
+    if (IsUnitWedgeBeetle(owner)) return {kInteractWedgeBeetle, MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE};
+    if (IsCampWingdrake(owner)) return {kInteractCampWingdrake, MHW_ALLY_INTERACT_MASK_CAMP_WINGDRAKE};
+    if (IsStageGimmick(owner)) return {kInteractStageGimmick, kInteractMaskStageGimmick};
+    if (IsUnitEnemy(owner)) {
+        if (slot == 5U && priority == 0x0BU &&
+            IsWingdrakeMonsterId(EngineFn<FnMonsterGetId_t>(g_base, kRvaFnMonsterGetId)(const_cast<void*>(owner)))) {
+            return {kInteractWingdrake, MHW_ALLY_INTERACT_MASK_WINGDRAKE};
         }
-        if (pushed && policy.Allows(MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE) &&
-            owner != aim.currentBeetle && IsUnitWedgeBeetle(owner)) {
-            candidate.kind = kInteractWedgeBeetle;
-            return true;
+        if (slot == 2U && (priority == 3U || priority == 7U || priority == 8U)) {
+            return {kInteractCarve, MHW_ALLY_INTERACT_MASK_CARVE};
         }
-        return false;
     }
-
-    if (msgType != 2U || (!pushed && !tracked.Contains(owner))) return false;
-
-    if (prio != 1U && IsUnitUGm000(owner)) {
-        const auto requiredMask = IsUGm000SlingerNode(owner) ? MHW_ALLY_INTERACT_MASK_SLINGER
-                                                             : MHW_ALLY_INTERACT_MASK_GATHER;
-        const auto* po = unit + kOffUGimmickPassiveObj;
-        if (!policy.Allows(requiredMask) || (CRefAt<std::uint32_t>(owner, kOffUGm000FlagsE14) & 0x2000U) != 0U ||
-            CRefAt<std::uint8_t>(po, 0x79U) == 0U) {
-            return false;
-        }
-        const bool poActive = CRefAt<std::uint8_t>(po, 0x78U) != 0U;
-        if (!pushed) {
-            if (poActive) return false;
-            ReadWorldPosWithFallback(po + 0x50U, owner, candidate.pos);
-            if (!IsWithinSupplementRange(candidate.pos, aim, 265.0f, 200.0f)) return false;
-        }
-        candidate.kind = kInteractGather;
-        candidate.hostActive = poActive && HasUGm000HostDrops(owner);
-        return true;
-    }
-
-    if (!policy.Allows(MHW_ALLY_INTERACT_MASK_CARVE) || (prio != 3U && prio != 7U && prio != 8U)) return false;
-    const bool isEnemy = IsUnitEnemy(owner);
-    if (!isEnemy && !IsUnitUEmDetachParts(owner)) return false;
-    const std::uint32_t carveType = prio == 3U ? 0U : (prio == 8U ? 2U : 3U);
-    const auto* hag = unit + (isEnemy ? kOffUEnemyHagitori : kOffUEmDetachHagitori);
-    const bool activeBit = ((CRefAt<std::uint32_t>(hag, 0xB18U) >> carveType) & 1U) != 0U;
-    if (carveType == 0U ? (isEnemy && !EnemyIsDead(owner)) : !activeBit) return false;
-    const auto* po = FindCarvePassiveObject(hag, candidate.entryId);
-    if (!po || CRefAt<std::uint8_t>(po, 0x79U) == 0U) return false;
-    const bool poActive = CRefAt<std::uint8_t>(po, 0x78U) != 0U;
-    const bool hostHasCarves = CRefAt<std::uint8_t>(hag, 0xB00U) != 0U || CRefAt<std::int32_t>(hag, 0xAFCU) > 0;
-    if (!pushed) {
-        if (poActive && hostHasCarves) return false;
-        ReadWorldPosWithFallback(po + 0x50U, owner, candidate.pos);
-        if (!IsWithinSupplementRange(candidate.pos, aim, 400.0f, 220.0f)) return false;
-    }
-    candidate.kind = kInteractCarve;
-    candidate.hag = hag;
-    candidate.hostActive = poActive && hostHasCarves;
-    return true;
+    if (IsUnitUEmDetachParts(owner) && slot == 2U) return {kInteractCarve, MHW_ALLY_INTERACT_MASK_CARVE};
+    if (owner && owner == actorPlayer) return {kInteractNone, MHW_ALLY_INTERACT_MASK_ALL};
+    return {kInteractNone, actor.CanInteractWorldServices() ? MHW_ALLY_INTERACT_MASK_ALL : 0U};
 }
 
 class ActBtnEntries {
@@ -795,220 +325,337 @@ LPCRITICAL_SECTION ActBtnCriticalSection(void* actBtn) {
     return reinterpret_cast<LPCRITICAL_SECTION>(static_cast<std::uint8_t*>(actBtn) + kOffSActBtnCS);
 }
 
-std::vector<SceneCandidate> CollectSceneCandidates(void* actBtn, const PushedCand* raw, std::size_t rawCount,
-                                                   const InteractPolicy& policy, const InteractAim& aim,
-                                                   const TrackedOwners& tracked, const void* ally) {
-    std::vector<SceneCandidate> candidates;
-    candidates.reserve(kMaxSActBtnCandidates);
-    CriticalSectionGuard guard(ActBtnCriticalSection(actBtn));
-    const ActBtnEntries entries(actBtn);
-    for (std::size_t i = 0; i < rawCount; ++i) {
-        const void* entry = entries.Find(raw[i].entryId);
-        SceneCandidate candidate{};
-        if (entry && ClassifyCandidate(entry, &raw[i], policy, aim, tracked, ally, candidate)) {
-            candidates.push_back(candidate);
-        }
+struct ButtonCandidate {
+    std::uint32_t id;
+    AllyInteractKind kind;
+    float position[3];
+};
+
+struct ButtonCursor {
+    std::uint64_t previous_count = 0;
+    std::array<std::uint32_t, kMaxSActBtnCandidates> previous_ids{};
+    std::uint32_t selected = 0;
+    std::int32_t cycle = 0;
+    float debounce = -1.0f;
+};
+
+struct SlotButtons {
+    PlayerContextRef owner;
+    std::uint64_t epoch = 0;
+    std::array<ButtonCandidate, kMaxSActBtnCandidates> pending{};
+    std::size_t count = 0;
+    ButtonCursor cursor;
+    std::unordered_map<std::uint32_t, std::uint16_t> passive_state;
+};
+
+std::mutex g_button_mutex;
+thread_local bool g_moving_action_buttons = false;
+SlotButtons g_buttons[kMaxLocalPlayers];
+void* g_button_registry = nullptr;
+std::uint64_t g_button_epoch = 1;
+PlayerContextRef g_displayed_button_owner;
+thread_local void* g_intro_transport = nullptr;
+
+struct TransportIntro {
+    PlayerContextRef owner;
+    std::uint32_t entry_id;
+    std::uint8_t used;
+};
+
+std::unordered_map<void*, std::array<TransportIntro, kMaxLocalPlayers>> g_transport_intro;
+std::mutex g_transport_intro_mutex;
+
+void ResetButtonRegistry(void* registry) {
+    g_button_registry = registry;
+    ++g_button_epoch;
+    g_displayed_button_owner = {};
+    for (auto& bank : g_buttons) bank = {};
+    {
+        std::lock_guard<std::mutex> introLock(g_transport_intro_mutex);
+        g_transport_intro.clear();
     }
-    if (tracked.count == 0) return candidates;
-    const auto resolvedCount = candidates.size();
-    for (std::uint64_t i = 0; i < entries.Count(); ++i) {
-        const auto* entry = entries[i];
-        const auto id = CRefAt<std::uint32_t>(entry, 0x8CU);
-        const auto resolvedEnd = candidates.begin() + static_cast<std::ptrdiff_t>(resolvedCount);
-        if (std::any_of(candidates.begin(), resolvedEnd, [id](const SceneCandidate& c) { return c.entryId == id; })) {
-            continue;
-        }
-        SceneCandidate candidate{};
-        if (ClassifyCandidate(entry, nullptr, policy, aim, tracked, ally, candidate)) candidates.push_back(candidate);
-    }
-    return candidates;
+    std::lock_guard<std::mutex> wedgeLock(g_wedge_mutex);
+    g_wedge_scores.clear();
 }
 
-bool HasAllyQuota(LocalPlayerContext& ctx, const SceneCandidate& candidate) {
-    if (!IsUnitLive(candidate.owner)) return false;
-    if (candidate.kind == kInteractGather) {
-        const auto* popPick = static_cast<const std::uint8_t*>(candidate.owner) + kOffUGm000PopPickData;
-        return EnsureAndCheckQuota(ctx, ctx.interact.gm_quotas, candidate.owner, popPick, 0, 0U, candidate.hostActive,
-                                   true, ReadUGm000RespawnSec(candidate.owner));
+SlotButtons& ButtonsFor(LocalPlayerContext& player, void* registry) {
+    if (g_button_registry != registry) ResetButtonRegistry(registry);
+    auto& bank = g_buttons[player.identity.slot_id];
+    if (bank.owner.Get() != &player) {
+        bank = {};
+        bank.owner = PlayerContextRef(&player);
+        bank.epoch = ++g_button_epoch;
     }
-    if (candidate.kind == kInteractCarve) {
-        const auto* hag = candidate.hag;
-        return EnsureAndCheckQuota(ctx, ctx.interact.carve_quotas, candidate.owner, hag + 0xA20U,
-                                   CRefAt<std::int32_t>(hag, 0xAFCU), CRefAt<std::uint8_t>(hag, 0xB00U),
-                                   candidate.hostActive, false);
-    }
-    return true;
+    return bank;
 }
 
-void ReadSActBtnTail(const void* actBtn, SActBtnTail& tail) {
-    const auto* bytes = static_cast<const std::uint8_t*>(actBtn);
-    std::memcpy(tail.regionA, bytes + kOffSActBtnPerPlayerA, sizeof(tail.regionA));
-    std::memcpy(tail.regionB, bytes + kOffSActBtnPerPlayerB, sizeof(tail.regionB));
+std::uint8_t* EntryAt(void* image, std::size_t index) {
+    return static_cast<std::uint8_t*>(image) + kOffSActBtnEntries + index * kStrideSActBtnEntry;
 }
 
-void WriteSActBtnTail(void* actBtn, const SActBtnTail& tail) {
-    auto* bytes = static_cast<std::uint8_t*>(actBtn);
-    std::memcpy(bytes + kOffSActBtnPerPlayerA, tail.regionA, sizeof(tail.regionA));
-    std::memcpy(bytes + kOffSActBtnPerPlayerB, tail.regionB, sizeof(tail.regionB));
+void AssignButtonEntry(void* destination, const void* source) {
+    using Assign = void*(__fastcall*)(void*, const void*);
+    EngineFn<Assign>(g_base, kRvaFnActBtnAssignEntry)(destination, source);
 }
 
-class ScopedAllySActBtn {
+// Native move uses an isolated ActBtn image. Its entries own native unit
+// references and copies of the selection callbacks while the registry can compact.
+class ButtonMoveImage {
 public:
-    ScopedAllySActBtn(void* actBtn, void* sPlayer, SActBtnTail& allyTail,
-                     const std::vector<SceneCandidate>& candidates)
-        : actBtn_(actBtn), sPlayer_(sPlayer), allyTail_(allyTail),
-          suppressA_(CRefAt<float>(sPlayer, kOffSPlayerInteractSuppressA)),
-          suppressB_(CRefAt<float>(sPlayer, kOffSPlayerInteractSuppressB)) {
-        CriticalSectionGuard guard(ActBtnCriticalSection(actBtn_));
-        ReadSActBtnTail(actBtn_, hostTail_);
-        WriteSActBtnTail(actBtn_, allyTail_);
-        LoadCandidates(candidates);
-        RefAt<float>(sPlayer_, kOffSPlayerInteractSuppressA) = 0.0f;
-        RefAt<float>(sPlayer_, kOffSPlayerInteractSuppressB) = 0.0f;
+    ButtonMoveImage() {
+        InitializeCriticalSection(&RefAt<CRITICAL_SECTION>(Data(), kOffSActBtnCS));
+        RefAt<std::uint8_t>(Data(), 0x30U) = 1;
+    }
+    ~ButtonMoveImage() {
+        Clear();
+        DeleteCriticalSection(&RefAt<CRITICAL_SECTION>(Data(), kOffSActBtnCS));
+    }
+    ButtonMoveImage(const ButtonMoveImage&) = delete;
+    ButtonMoveImage& operator=(const ButtonMoveImage&) = delete;
+
+    void* Data() { return image_.data(); }
+
+    void Add(const void* entry, const ButtonCandidate& candidate, FnSActBtnPushCand_t push) {
+        auto& count = RefAt<std::uint64_t>(Data(), kOffSActBtnCount);
+        auto* copy = EntryAt(Data(), count);
+        AssignButtonEntry(copy, entry);
+        ++count;
+        alignas(16) std::uint8_t passive[0x80U]{};
+        RefAt<std::uint32_t>(passive, 0x70U) = candidate.id;
+        push(Data(), passive, candidate.position);
+        kinds_[count - 1U] = candidate.kind;
     }
 
-    ~ScopedAllySActBtn() {
-        CriticalSectionGuard guard(ActBtnCriticalSection(actBtn_));
-        ReadSActBtnTail(actBtn_, allyTail_);
-        WriteSActBtnTail(actBtn_, hostTail_);
-        RefAt<float>(sPlayer_, kOffSPlayerInteractSuppressA) = suppressA_;
-        RefAt<float>(sPlayer_, kOffSPlayerInteractSuppressB) = suppressB_;
-        const ActBtnEntries entries(actBtn_);
-        for (std::size_t i = entryCount_; i > 0; --i) {
-            const auto& saved = savedEntries_[i - 1];
-            if (auto* entry = entries.Find(saved.id)) {
-                std::memcpy(entry + 0x60U, saved.vectors, sizeof(saved.vectors));
-                RefAt<std::uint32_t>(entry, 0x84U) = saved.sortPriority;
-                RefAt<std::uint8_t>(entry, 0x90U) = saved.queued;
-            }
-        }
-        for (std::size_t i = gatherCount_; i > 0; --i) {
-            const auto& saved = savedGather_[i - 1];
-            RefAt<std::uint32_t>(saved.owner, kOffUGm000FlagsE14) = saved.flags;
-            RefAt<std::uint32_t>(saved.owner, kOffUGm000PickCacheE04) = saved.pickCache;
-        }
+    void RestoreCursor(const ButtonCursor& cursor) {
+        RefAt<std::uint64_t>(Data(), kOffSActBtnPrevCount) = cursor.previous_count;
+        std::memcpy(static_cast<std::uint8_t*>(Data()) + 0x3ABC0U,
+                    cursor.previous_ids.data(), sizeof(cursor.previous_ids));
+        RefAt<std::int32_t>(Data(), 0x3AC34U) = cursor.cycle;
+        RefAt<float>(Data(), 0x3AC38U) = cursor.debounce;
+        // Native selection compares entry pointers within this image.
+        RefAt<void*>(Data(), kOffSActBtnPrevSelected) = ActBtnEntries(Data()).Find(cursor.selected);
     }
 
-    ScopedAllySActBtn(const ScopedAllySActBtn&) = delete;
-    ScopedAllySActBtn& operator=(const ScopedAllySActBtn&) = delete;
-
-    bool HasCandidates() const { return entryCount_ != 0; }
-
-    AllyInteractKind SelectedKind() const {
-        const void* selected = CRefAt<void*>(actBtn_, kOffSActBtnPrevSelected);
-        for (std::size_t i = 0; i < entryCount_; ++i) {
-            if (savedEntries_[i].entry == selected) return savedEntries_[i].kind;
+    ButtonCursor Cursor() {
+        ButtonCursor result;
+        result.previous_count = CRefAt<std::uint64_t>(Data(), kOffSActBtnPrevCount);
+        std::memcpy(result.previous_ids.data(), static_cast<std::uint8_t*>(Data()) + 0x3ABC0U,
+                    sizeof(result.previous_ids));
+        result.cycle = CRefAt<std::int32_t>(Data(), 0x3AC34U);
+        result.debounce = CRefAt<float>(Data(), 0x3AC38U);
+        if (const auto* entry = CRefAt<void*>(Data(), kOffSActBtnPrevSelected)) {
+            result.selected = CRefAt<std::uint32_t>(entry, 0x8CU);
         }
-        return kInteractNone;
+        return result;
+    }
+
+    AllyInteractKind SelectedKind() {
+        const auto* entry = CRefAt<std::uint8_t*>(Data(), kOffSActBtnPrevSelected);
+        return entry ? kinds_[(entry - EntryAt(Data(), 0)) / kStrideSActBtnEntry] : kInteractNone;
+    }
+
+    void Clear() {
+        const std::uint8_t empty[kStrideSActBtnEntry]{};
+        auto& count = RefAt<std::uint64_t>(Data(), kOffSActBtnCount);
+        while (count != 0U) AssignButtonEntry(EntryAt(Data(), --count), empty);
+        RefAt<std::uint64_t>(Data(), kOffSActBtnCandidateCount) = 0;
+        RefAt<std::uint64_t>(Data(), 0x3AAF0U) = 0;
     }
 
 private:
-    void LoadCandidates(const std::vector<SceneCandidate>& candidates) {
-        const ActBtnEntries entries(actBtn_);
-        auto* slots = &RefAt<void*>(actBtn_, kOffSActBtnCandidates);
-        for (const auto& candidate : candidates) {
-            if (entryCount_ == kMaxSActBtnCandidates) break;
-            auto* entry = entries.Find(candidate.entryId);
-            if (!entry || CRefAt<void*>(entry, 0x40U) != candidate.owner || !IsUnitLive(candidate.owner)) continue;
-
-            auto& saved = savedEntries_[entryCount_];
-            saved.id = candidate.entryId;
-            saved.entry = entry;
-            saved.kind = candidate.kind;
-            // move also writes player facing and sort priority into the shared entry.
-            std::memcpy(saved.vectors, entry + 0x60U, sizeof(saved.vectors));
-            saved.sortPriority = CRefAt<std::uint32_t>(entry, 0x84U);
-            saved.queued = CRefAt<std::uint8_t>(entry, 0x90U);
-            std::memcpy(entry + 0x60U, candidate.pos, sizeof(candidate.pos));
-            RefAt<std::uint32_t>(entry, 0x6CU) = 0U;
-            RefAt<std::uint8_t>(entry, 0x90U) = 1U;
-            slots[entryCount_++] = entry;
-            if (candidate.kind == kInteractGather) SaveGather(candidate.owner);
-        }
-        RefAt<std::uint64_t>(actBtn_, kOffSActBtnCandidateCount) = entryCount_;
-    }
-
-    void SaveGather(void* owner) {
-        for (std::size_t i = 0; i < gatherCount_; ++i) {
-            if (savedGather_[i].owner == owner) return;
-        }
-        savedGather_[gatherCount_++] = {owner, CRefAt<std::uint32_t>(owner, kOffUGm000FlagsE14),
-                                       CRefAt<std::uint32_t>(owner, kOffUGm000PickCacheE04)};
-    }
-
-    struct SavedEntry {
-        std::uint32_t id;
-        void* entry;
-        AllyInteractKind kind;
-        std::uint8_t vectors[0x20U];
-        std::uint32_t sortPriority;
-        std::uint8_t queued;
-    };
-
-    struct SavedGather {
-        void* owner;
-        std::uint32_t flags;
-        std::uint32_t pickCache;
-    };
-
-    void* actBtn_;
-    void* sPlayer_;
-    SActBtnTail& allyTail_;
-    SActBtnTail hostTail_{};
-    float suppressA_;
-    float suppressB_;
-    SavedEntry savedEntries_[kMaxSActBtnCandidates]{};
-    SavedGather savedGather_[kMaxSActBtnCandidates]{};
-    std::size_t entryCount_ = 0;
-    std::size_t gatherCount_ = 0;
+    alignas(16) std::array<std::uint8_t, kOffSActBtnHud + sizeof(void*)> image_{};
+    std::array<AllyInteractKind, kMaxSActBtnCandidates> kinds_{};
 };
+
+void MoveSlotButtons(void* registry, LocalPlayerContext& player, ButtonMoveImage& image,
+                     FnVoidPtr_t move, FnSActBtnPushCand_t push) {
+    SimContextScope actor(&player);
+    const auto policy = ResolveInteractPolicy(player, player.input.last_frame_input);
+    std::uint64_t epoch;
+    bool refreshHud = false;
+    {
+        CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
+        std::lock_guard<std::mutex> lock(g_button_mutex);
+        auto& bank = ButtonsFor(player, registry);
+        epoch = bank.epoch;
+        if (IsCurrentContextViewFocus() && g_displayed_button_owner.Get() != &player) {
+            g_displayed_button_owner = PlayerContextRef(&player);
+            refreshHud = true;
+        }
+        const ActBtnEntries entries(registry);
+        const auto end = bank.pending.begin() + bank.count;
+        const auto preferred = [&policy, &entries](const ButtonCandidate& candidate) {
+            return candidate.kind == policy.preferKind && entries.Find(candidate.id);
+        };
+        const bool prefer = policy.preferKind != kInteractNone &&
+                            std::any_of(bank.pending.begin(), end, preferred);
+        for (auto it = bank.pending.begin(); it != end; ++it) {
+            if (prefer && it->kind != policy.preferKind) continue;
+            auto* entry = entries.Find(it->id);
+            if (entry && IsUnitLive(CRefAt<void*>(entry, 0x40U))) image.Add(entry, *it, push);
+        }
+        bank.count = 0;
+        RefAt<void*>(image.Data(), kOffSActBtnHud) = CRefAt<void*>(registry, kOffSActBtnHud);
+        image.RestoreCursor(bank.cursor);
+    }
+
+    if (refreshHud) {
+        if (auto* hud = CRefAt<void*>(image.Data(), kOffSActBtnHud)) {
+            EngineFn<FnVoidPtr_t>(g_base, kRvaHookSActBtnHudReset)(hud);
+        }
+    }
+    move(image.Data());
+    auto cursor = image.Cursor();
+    auto kind = image.SelectedKind();
+    image.Clear();
+
+    CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
+    if (cursor.selected != 0U && !ActBtnEntries(registry).Find(cursor.selected)) {
+        cursor = {};
+        kind = kInteractNone;
+    }
+    std::lock_guard<std::mutex> lock(g_button_mutex);
+    auto& bank = g_buttons[player.identity.slot_id];
+    if (bank.epoch == epoch && bank.owner.Get() == &player) {
+        bank.cursor = cursor;
+        player.telemetry.last_interact_kind.store(kind, std::memory_order_relaxed);
+    }
+}
 
 } // namespace
 
+void RunCarveMessage(void* unit, void* message, FnUnitOnMessage_t original) {
+    const auto id = GetUnitMsgId(message);
+    auto* actor = FindInteractionSender(message, id);
+    SimContextScope scope(actor ? actor : &g_players.Host());
+    SourceContextScope source(actor, actor != nullptr);
+    struct CommitScope {
+        const void* previous;
+        ~CommitScope() { g_carve_commit_unit = previous; }
+    } commit{std::exchange(g_carve_commit_unit, id == 0x0EU ? unit : nullptr)};
+    if (id == 0x0EU && IsUnitLive(unit) && g_players.AnyActiveAlly()) {
+        const std::size_t holder = IsUnitEnemy(unit) ? kOffUEnemyHagitori : kOffUEmDetachHagitori;
+        ReadPickSeed(static_cast<const std::uint8_t*>(unit) + holder + 0xA20U);
+    }
+    original(unit, message);
+}
+void InitializeScenePick(const void* pick) {
+    std::lock_guard<std::mutex> lock(g_pick_seed_mutex);
+    g_pick_seeds.erase(pick);
+}
+
+void PopulateScenePick(void* pick, void* lottery, FnUnitOnMessage_t original) {
+    original(pick, lottery);
+    std::lock_guard<std::mutex> lock(g_pick_seed_mutex);
+    auto& state = g_pick_seeds[pick];
+    state.generation = ++g_pick_generation;
+    std::memcpy(state.data.data.data(), pick, state.data.data.size());
+}
+
+std::uint32_t RollSceneLoot(void* nativeSeed) {
+    using Roll = std::uint32_t(__fastcall*)(void*);
+    const auto original = EngineFn<Roll>(g_base, kRvaFnPopPickRandom);
+    static std::mutex seedMutex;
+    std::lock_guard<std::mutex> lock(seedMutex);
+    if (!g_loot_roller || CurrentSimContext() != g_loot_roller || g_loot_roller->HasWorldAuthority()) {
+        return original(nativeSeed);
+    }
+    auto& state = g_loot_roller->interact;
+    const auto generation = g_loot_roller->identity.generation.load(std::memory_order_acquire);
+    if (state.loot_seed_generation != generation) {
+        std::memcpy(state.loot_seed.data(), nativeSeed, sizeof(state.loot_seed));
+        state.loot_seed_generation = generation;
+    }
+    return original(state.loot_seed.data());
+}
+
 void ResetAllyInteractQuotas(LocalPlayerContext& ctx) {
-    std::lock_guard<std::mutex> lock(ctx.interact.quota_mutex);
-    ctx.interact.gm_quotas.clear();
-    ctx.interact.carve_quotas.clear();
+    std::lock_guard<std::mutex> lock(ctx.interact.loot_mutex);
+    ctx.interact.loot.clear();
 }
 
 void ResetAllyInteractState(LocalPlayerContext& ctx) {
     ResetAllyInteractQuotas(ctx);
     {
-        std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-        ResetSActBtnHistoryLocked(ctx);
-        ctx.interact.pushed_count = 0;
-        ctx.interact.frame_input = {};
-        g_wedge_scores[ctx.identity.slot_id].clear();
+        std::lock_guard<std::mutex> lock(g_button_mutex);
+        g_buttons[ctx.identity.slot_id] = {};
     }
-    ctx.interact.used_gm063_intro = false;
+    {
+        std::lock_guard<std::mutex> lock(g_wedge_mutex);
+        for (auto& pair : g_wedge_scores) pair.second[ctx.identity.slot_id] = {};
+    }
     ctx.interact.prev_wedge_beetle = false;
+    ctx.interact.prev_wingdrake = false;
 }
-
-void OnSActBtnUnregister(void* passiveObj) {
-    if (!passiveObj) return;
-    const void* owner = CRefAt<const void*>(passiveObj, 0x08U);
-    g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
-        {
-            std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-            ResetSActBtnHistoryLocked(ctx);
-            const auto id = CRefAt<std::uint32_t>(passiveObj, 0x70U);
-            auto* end = std::remove_if(ctx.interact.pushed_cands, ctx.interact.pushed_cands + ctx.interact.pushed_count,
-                                       [id](const PushedCand& c) { return c.entryId == id; });
-            ctx.interact.pushed_count = static_cast<std::size_t>(end - ctx.interact.pushed_cands);
-            g_wedge_scores[ctx.identity.slot_id].erase(owner);
+void UnregisterInteraction(void* registry, void* passive, FnSActBtnUnregister_t original) {
+    CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
+    auto* owner = CRefAt<void*>(passive, 8U);
+    const auto id = CRefAt<std::uint32_t>(passive, 0x70U);
+    {
+        std::lock_guard<std::mutex> lock(g_button_mutex);
+        for (auto& bank : g_buttons) {
+            auto* end = bank.pending.data() + bank.count;
+            auto* tail = std::remove_if(bank.pending.data(), end,
+                                        [id](const ButtonCandidate& candidate) { return candidate.id == id; });
+            bank.count = static_cast<std::size_t>(tail - bank.pending.data());
+            if (bank.cursor.selected == id) bank.cursor = {};
+            bank.passive_state.erase(id);
         }
-
-        std::lock_guard<std::mutex> lock(ctx.interact.quota_mutex);
-        ctx.interact.gm_quotas.erase(owner);
-        ctx.interact.carve_quotas.erase(owner);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_transport_intro_mutex);
+        g_transport_intro.erase(owner);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_wedge_mutex);
+        g_wedge_scores.erase(owner);
+    }
+    original(registry, passive);
+    if (!IsUnitLive(owner)) return;
+    const auto* unit = static_cast<const std::uint8_t*>(owner);
+    const void* pick = nullptr;
+    if (IsUnitUGm000(unit)) pick = unit + kOffUGm000PopPickData;
+    else if (IsUnitEnemy(unit)) pick = unit + kOffUEnemyHagitori + 0xA20U;
+    else if (IsUnitUEmDetachParts(unit)) pick = unit + kOffUEmDetachHagitori + 0xA20U;
+    if (!pick) return;
+    InitializeScenePick(pick);
+    g_players.ForEachAlly([&](LocalPlayerContext& ctx) {
+        std::lock_guard<std::mutex> lock(ctx.interact.loot_mutex);
+        ctx.interact.loot.erase(pick);
     });
 }
 
-void PrepareAllyInteractFrame(LocalPlayerContext& ctx, void* ally, const AllyFrameInput* frameInput) {
+void RegisterActorPassives(void* controller, FnVoidPtr_t original) {
+    void* registry = ReadGlobalPtr(g_base, kRvaGlobalSActBtn);
+    auto* player = CRefAt<void*>(controller, 8U);
+    auto* owner = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    SimContextScope scope(owner, kSimFlagNone, 0.0f, owner != nullptr);
+    CriticalSectionGuard lock(registry ? ActBtnCriticalSection(registry) : nullptr);
+    original(controller);
+}
+
+void* ReadNpcServiceUnlockSave(void* userData) {
+    // The NPC's service unlock is shared world state. The surrounding message
+    // handler still runs with the interacting player's flags and controller.
+    HostSimContextScope host;
+    return EngineFn<FnSUserDataGetSave_t>(g_base, kRvaFnSUserDataGetSave)(userData);
+}
+
+void ResetInteractionRegistry(void* registry, FnVoidPtr_t original) {
+    CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
     {
-        std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-        ctx.interact.frame_input = frameInput ? *frameInput : AllyFrameInput{};
+        std::lock_guard<std::mutex> lock(g_button_mutex);
+        ResetButtonRegistry(registry);
     }
+    original(registry);
+}
+
+std::uint32_t RegisterInteraction(void* registry, std::uint32_t priority, std::uint32_t slot,
+                                  void* owner, RegisterInteractionFn original) {
+    CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
+    return original(registry, priority, slot, owner);
+}
+void ObserveInteractionActions(LocalPlayerContext& ctx, void* ally) {
     if (!ally || !IsUnitLive(ally) || CRefAt<char>(ally, kOffUPlayerIsHubMode) != 0 ||
         EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U) {
         return;
@@ -1033,439 +680,579 @@ void PrepareAllyInteractFrame(LocalPlayerContext& ctx, void* ally, const AllyFra
     ctx.interact.prev_wedge_beetle = swingingBeetle;
 }
 
-void CaptureAllyActBtnCandidate(LocalPlayerContext& ctx, void* passiveObj, const float* pos3) {
-    std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-    const auto entryId = CRefAt<std::uint32_t>(passiveObj, 0x70U);
-    if (ctx.interact.pushed_count == kMaxSActBtnCandidates) return;
-    if (std::any_of(ctx.interact.pushed_cands, ctx.interact.pushed_cands + ctx.interact.pushed_count,
-                    [entryId](const PushedCand& c) { return c.entryId == entryId; })) return;
-    ctx.interact.pushed_cands[ctx.interact.pushed_count++] = {entryId, {pos3[0], pos3[1], pos3[2]}};
+void QueueInteraction(void* registry, void* passive, const float* position) {
+    auto* scoped = CurrentSimContext();
+    auto& actor = scoped ? *scoped : g_players.Host();
+    const auto policy = ResolveInteractPolicy(actor, actor.input.last_frame_input);
+    if (policy.mask == 0U) return;
+
+    const auto id = CRefAt<std::uint32_t>(passive, 0x70U);
+    auto* owner = CRefAt<void*>(passive, 8U);
+    if (id == 0U || !IsUnitLive(owner)) return;
+
+    CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
+    const auto* entry = ActBtnEntries(registry).Find(id);
+    if (!entry || CRefAt<void*>(entry, 0x40U) != owner) return;
+
+    const void* actorPlayer = actor.IsHost()
+        ? GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer))
+        : actor.identity.player.load(std::memory_order_acquire);
+    const auto type = ClassifyCandidate(
+        actor, actorPlayer, owner, CRefAt<std::uint32_t>(entry, 0x80U), CRefAt<std::uint32_t>(entry, 0x88U));
+    if (!policy.Allows(type.mask)) return;
+    std::lock_guard<std::mutex> lock(g_button_mutex);
+    auto& bank = ButtonsFor(actor, registry);
+    if (bank.count == bank.pending.size()) return;
+    if (std::any_of(bank.pending.begin(), bank.pending.begin() + bank.count,
+                    [id](const ButtonCandidate& candidate) { return candidate.id == id; })) return;
+    bank.pending[bank.count++] = {id, type.kind, {position[0], position[1], position[2]}};
+}
+void MoveInteractionSlots(void* registry, FnVoidPtr_t move, FnSActBtnPushCand_t push) {
+    // Serialize successive ticks without preventing callbacks from queuing more entries.
+    SimContextScope tick(&g_players.Host());
+    if (g_moving_action_buttons) return;
+    struct Moving {
+        Moving() { g_moving_action_buttons = true; }
+        ~Moving() { g_moving_action_buttons = false; }
+    } moving;
+    // Keep the large native layout outside the engine's job stacks.
+    const auto image = std::make_unique<ButtonMoveImage>();
+    MoveSlotButtons(registry, g_players.Host(), *image, move, push);
+    g_players.ForEachActiveAlly([&](LocalPlayerContext& actor) {
+        MoveSlotButtons(registry, actor, *image, move, push);
+    });
 }
 
-void RunAllySActBtnMove(LocalPlayerContext& ctx, void* sActBtn, FnVoidPtr_t origMove) {
-    if (!sActBtn || !origMove || g_shutting_down.load(std::memory_order_acquire)) return;
-
-    PushedCand rawCands[kMaxSActBtnCandidates];
-    std::size_t rawCount;
-    AllyFrameInput frameInput;
-    std::uint64_t historyGeneration;
+bool CanEvaluatePassive(LocalPlayerContext& player, const void* actorPlayer,
+                        void* registry, const void* passive, std::uint32_t id) {
+    if (player.ResidesInNativeSingletons()) return true;
+    const auto policy = ResolveInteractPolicy(player, player.input.last_frame_input);
+    if (policy.mask == 0U) return false;
+    const auto* owner = CRefAt<void*>(passive, 8U);
+    if (!IsUnitLive(owner)) return false;
+    std::uint32_t priority = 0U;
+    std::uint32_t slot = 0U;
     {
-        std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-        rawCount = ctx.interact.pushed_count;
-        std::copy_n(ctx.interact.pushed_cands, rawCount, rawCands);
-        ctx.interact.pushed_count = 0;
-        frameInput = ctx.interact.frame_input;
-        historyGeneration = ctx.interact.sactbtn_history_gen;
+        CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
+        const auto* entry = ActBtnEntries(registry).Find(id);
+        if (!entry || CRefAt<void*>(entry, 0x40U) != owner) return false;
+        priority = CRefAt<std::uint32_t>(entry, 0x80U);
+        slot = CRefAt<std::uint32_t>(entry, 0x88U);
     }
+    return policy.Allows(ClassifyCandidate(player, actorPlayer, owner, priority, slot).mask);
+}
 
-    void* ally = ctx.identity.player.load(std::memory_order_acquire);
-    if (!IsUnitLive(ally)) {
-        ClearSActBtnSelection(ctx);
-        return;
-    }
-    const bool ridingWingdrake = IsUnitLive(CRefAt<void*>(ally, kOffUPlayerLifeRideEm));
-    const auto* btnMsg = static_cast<const std::uint8_t*>(ally) + kOffUPlayerBtnMsg;
-    bool committing = false;
-    for (std::size_t slot = 0; slot < 5U; ++slot) {
-        committing |= CRefAt<std::int32_t>(btnMsg, 0x230U + slot * 4U) == 2;
-    }
-    const auto policy = ResolveInteractPolicy(ctx, frameInput);
-    void* sPlayer = ReadGlobalPtr(g_base, kRvaGlobalSPlayer);
-    if (committing || ridingWingdrake || policy.mask == 0U || !sPlayer ||
-        !CRefAt<void*>(ally, kOffUPlayerHmCtrl) || CRefAt<char>(ally, kOffUPlayerIsHubMode) != 0 ||
-        EngineFn<FnUPlayerU8_t>(g_base, kRvaFnUPlayerIsDead)(ally) != 0U ||
-        CRefAt<std::int32_t>(ally, kOffUPlayerFastTravelMode) >= 0 ||
-        EngineFn<FnUPlayerU8U32_t>(g_base, kRvaFnUPlayerIsMounted)(ally, 0U) != 0U) {
-        ClearSActBtnSelection(ctx, committing || ridingWingdrake);
-        return;
-    }
-
-    const auto tracked = SnapshotTrackedOwners(ctx);
-    const auto aim = ReadInteractAim(ally);
-    auto candidates = CollectSceneCandidates(sActBtn, rawCands, rawCount, policy, aim, tracked, ally);
-    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-                                    [&ctx](const SceneCandidate& c) { return !HasAllyQuota(ctx, c); }),
-                     candidates.end());
-    const auto preferred = [&policy](const SceneCandidate& c) { return c.kind == policy.preferKind; };
-    if (std::any_of(candidates.begin(), candidates.end(), preferred)) {
-        candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-                                        [&preferred](const SceneCandidate& c) { return !preferred(c); }),
-                         candidates.end());
-    }
-    if (candidates.empty()) {
-        HideSActBtnHudForViewedAlly(ctx, sActBtn);
-        ClearSActBtnSelection(ctx);
-        return;
-    }
-
-    SActBtnTail allyTail;
-    {
-        std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-        if (historyGeneration != ctx.interact.sactbtn_history_gen) return;
-        allyTail = ctx.interact.sactbtn_tail;
-    }
-
-    AllyInteractKind selectedKind = kInteractNone;
-    bool ranNativeMove = false;
-    {
-        ScopedAllySActBtn borrowed(sActBtn, sPlayer, allyTail, candidates);
-        if (borrowed.HasCandidates()) {
-            // Native dispatch can enter the message handlers and take their locks.
-            SimContextScope execScope(&ctx);
-            std::optional<AllyHostMenuBlockScope> menuScope;
-            if (!frameInput.is_mirror && !IsSlotUsingLiveHostInput(ctx)) menuScope.emplace(false);
-            origMove(sActBtn);
-            selectedKind = borrowed.SelectedKind();
-            ranNativeMove = true;
+void CheckInteractionPassive(void* passive, FnVoidPtr_t original) {
+    auto* registry = ReadGlobalPtr(g_base, kRvaGlobalSActBtn);
+    const auto id = CRefAt<std::uint32_t>(passive, 0x70U);
+    const auto check = [&](LocalPlayerContext& player) {
+        auto* actor = player.identity.player.load(std::memory_order_acquire);
+        if (player.IsHost()) {
+            actor = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
         }
-    }
-    if (!ranNativeMove) {
-        HideSActBtnHudForViewedAlly(ctx, sActBtn);
-        ClearSActBtnSelection(ctx);
-        return;
-    }
-
-    std::lock_guard<std::mutex> lock(ctx.interact.push_mutex);
-    if (historyGeneration == ctx.interact.sactbtn_history_gen) {
-        ctx.interact.sactbtn_tail = allyTail;
-        ctx.telemetry.last_interact_kind.store(selectedKind, std::memory_order_relaxed);
-    }
-}
-
-bool HandleAllyUGm000OnMessage(void* gm, void* msg) {
-    if (!gm || !msg) return false;
-    const std::uint32_t msgId = GetUnitMsgId(msg);
-    auto* sender = FindInteractionSender(msg, msgId);
-    if (!sender) {
-        if (msgId == 0x0DU && !IsCurrentContextViewFocus()) return true;
-        return false;
-    }
-    auto& ctx = *sender;
-    if (msgId == 0x0DU) {
-        // 0x0D = hover HUD; pass through only when the sender Ally is the viewed player.
-        return !(sender == g_focus.GetViewFocusContext() && CurrentAllyContext() == sender);
-    }
-    if (msgId == 0x0FU || msgId == 0x46U) {
-        // 0x0F = gather/pickup START, 0x46 = CANCEL (0x141CF31C0 clears gm+0xE14 bit 4 unconditionally!)
-        return true;
-    }
-
-    if (msgId == 0x0EU) {
-        // 0x0E = gather/pickup COMMIT (sent by 0x14179FBB0)
-        CommitAllyUGm000Pickup(ctx, gm);
-        return true;
-    }
-
-    if (msgId == 0x2EU) {
-        CheckAllyPassiveObjectSafe(ctx, static_cast<const std::uint8_t*>(gm) + kOffUGimmickPassiveObj);
-        return true;
-    }
-    return false;
-}
-
-bool HandleAllyWedgeBeetleOnMessage(void* beetle, void* msg, FnUnitOnMessage_t origOnMessage) {
-    const auto msgId = GetUnitMsgId(msg);
-    if (msgId == 0x2EU) {
-        auto* ctx = FindInteractionSender(msg, msgId);
-        if (!ctx) {
-            void* host = GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer));
-            return IsUnitLive(host) && (CRefAt<std::uint32_t>(host, kOffUPlayerSpecialFlags1) & 8U) == 0U;
-        }
-        void* ally = ctx->identity.player.load(std::memory_order_acquire);
-        if (!IsUnitLive(ally) || (CRefAt<std::uint32_t>(ally, kOffUPlayerSpecialFlags1) & 8U) == 0U) return true;
-
-        auto& score = RefAt<std::int32_t>(beetle, kOffUAnimal036Score);
-        const auto hostScore = score;
-        SimContextScope execScope(ctx);
-        origOnMessage(beetle, msg);
-        const auto allyScore = std::exchange(score, hostScore);
-        std::lock_guard<std::mutex> lock(ctx->interact.push_mutex);
-        g_wedge_scores[ctx->identity.slot_id][beetle] = allyScore;
-        return true;
-    }
-    if (msgId != 0U) return false;
-    auto* ctx = CurrentAllyContext();
-    if (!ctx) return false;
-
-    std::lock_guard<std::mutex> lock(ctx->interact.push_mutex);
-    const auto& scores = g_wedge_scores[ctx->identity.slot_id];
-    const auto it = scores.find(beetle);
-    if (it == scores.end()) return false;
-    RefAt<std::int32_t>(msg, 0x30U) = 100 - it->second;
-    return true;
-}
-
-bool HandleAllyGimmickOnMessage(void* gm, void* msg) {
-    if (!gm || !msg) return false;
-    const std::uint32_t msgId = GetUnitMsgId(msg);
-    auto* sender = FindInteractionSender(msg, msgId);
-    if (!sender) {
-        if (msgId == 0x0DU && !IsCurrentContextViewFocus()) return true;
-        return false;
-    }
-    auto& ctx = *sender;
-    if (msgId == 0x0DU) {
-        // 0x0D = hover HUD; pass through only when the sender Ally is the viewed player.
-        return !(sender == g_focus.GetViewFocusContext() && CurrentAllyContext() == sender);
-    }
-    if (msgId == 0x0FU || msgId == 0x46U) {
-        return true;
-    }
-
-    if (msgId == 0x0EU) {
-        // Defense-in-depth if uGimmick::onMessage is reached directly on a uGm000
-        if (IsUnitUGm000(gm)) {
-            CommitAllyUGm000Pickup(ctx, gm);
-        }
-        return true;
-    }
-
-    if (msgId == 0x2EU) {
-        const auto specialType = CRefAt<std::uint32_t>(gm, kOffUGimmickSpecialType);
-        if (IsUnitUGm000(gm) || (IsUnitUGm063(gm) && specialType == 0xA8U) || IsUnitWedgeBeetle(gm)) {
-            CheckAllyPassiveObjectSafe(ctx, static_cast<const std::uint8_t*>(gm) + kOffUGimmickPassiveObj);
-        }
-        return true;
-    }
-    return false;
-}
-
-bool HandleAllyEnemyOnMessage(void* enemy, void* msg) {
-    return HandleAllyCarveUnitOnMessage(enemy, kOffUEnemyHagitori, "uEnemy", msg);
-}
-
-bool HandleAllyDetachPartsOnMessage(void* part, void* msg) {
-    return HandleAllyCarveUnitOnMessage(part, kOffUEmDetachHagitori, "uEmDetachParts", msg);
-}
-
-bool HandleAllyLifeRideRequest(void* enemy, void* player) {
-    if (!enemy || !player || !g_base) return false;
-    if (!g_players.FindAllyByPlayer(player)) return false;
-    void* ally = player;
-
-    // Replicate local Wingdrake hitch from 0x141CC6980 WITHOUT sMhNetwork broadcast or host kick.
-    if ((CRefAt<std::uint8_t>(ally, kOffUnitTagBit) & 1U) != 0U) {
-        void* mgr = reinterpret_cast<std::uint8_t*>(enemy) + kOffUEnemyLifeRideMgr;
-        void* curRider = EngineFn<FnLifeRideGetRider_t>(g_base, kRvaFnLifeRideGetRider)(mgr);
-        if (!curRider) {
-            EngineFn<FnLifeRideAttach_t>(g_base, kRvaFnLifeRideAttach)(mgr, ally);
-        }
-    }
-    return true;
-}
-
-bool HandleAllyCancelSlot1(void* btnMsg) {
-    if (!btnMsg || !g_base) return false;
-    void* ally = CRefAt<void*>(btnMsg, kOffCBtnMsgPlayerPtr);
-    auto* slot = g_players.FindAllyByPlayer(ally);
-    if (!slot) return false;
-
-    // Replicate cButtonMessage::cancelSlot1 (0x14179F400) for ally WITHOUT calling 0x141AD94B0(sMhGUI::Instance)
-    // unless this Ally currently owns the view focus.
-    if (CRefAt<std::int32_t>(btnMsg, kOffCBtnMsgSlot1State) == 2) {
-        if (slot == g_focus.GetViewFocusContext()) {
-            if (void* sGui = ReadGlobalPtr(g_base, kRvaGlobalSMhGui)) {
-                EngineFn<FnVoidPtr_t>(g_base, kRvaHookSMhGuiHidePopIcon)(sGui);
+        if (!IsUnitLive(actor)) return;
+        if (!CanEvaluatePassive(player, actor, registry, passive, id)) {
+            if (!player.ResidesInNativeSingletons()) {
+                std::lock_guard<std::mutex> lock(g_button_mutex);
+                auto& bank = g_buttons[player.identity.slot_id];
+                if (bank.owner.Get() == &player) bank.passive_state.erase(id);
             }
+            return;
         }
-        void* owner = CRefAt<void*>(btnMsg, kOffCBtnMsgOwnerSlot1);
-        if (owner && IsUnitLive(owner)) {
-            void** ownerVft = CRefAt<void**>(owner, 0U);
-            if (ownerVft && ownerVft[0xA0U / 8U]) {
-                struct CancelMsg {
-                    void* vft;
-                    void* player;
-                };
-                CancelMsg msg{};
-                msg.vft    = reinterpret_cast<void*>(g_base + kRvaVftActBtnMsgCancel);
-                msg.player = ally;
-                reinterpret_cast<FnUnitOnMessage_t>(ownerVft[0xA0U / 8U])(owner, &msg);
-            }
+        SimContextScope scope(&player);
+        if (player.ResidesInNativeSingletons()) {
+            original(passive);
+            return;
         }
-        RefAt<std::int32_t>(btnMsg, kOffCBtnMsgSlot1State) = 0;
-    }
-    return true;
-}
+        alignas(16) std::uint8_t localPassive[0x80U];
+        std::memcpy(localPassive, passive, sizeof(localPassive));
+        std::uint64_t epoch;
+        {
+            std::lock_guard<std::mutex> lock(g_button_mutex);
+            auto& bank = ButtonsFor(player, registry);
+            epoch = bank.epoch;
+            const auto it = bank.passive_state.find(id);
+            RefAt<std::uint16_t>(localPassive, 0x7AU) = it == bank.passive_state.end() ? 0U : it->second;
+        }
+        original(localPassive);
+        CriticalSectionGuard entriesLock(ActBtnCriticalSection(registry));
+        std::lock_guard<std::mutex> lock(g_button_mutex);
+        auto& bank = g_buttons[player.identity.slot_id];
+        if (bank.epoch == epoch && bank.owner.Get() == &player && ActBtnEntries(registry).Find(id)) {
+            bank.passive_state[id] = CRefAt<std::uint16_t>(localPassive, 0x7AU);
+        }
+    };
 
-bool BeginAllyYokuryuWarpOnEnter(void* transObj, LocalPlayerContext*& outCtx, void*& outGm, std::uint8_t& outSavedD10) {
-    outGm       = nullptr;
-    outSavedD10 = 0U;
-    if (!transObj || !g_base) return false;
-
-    auto* slot = g_players.FindAllyByPlayer(CRefAt<void*>(transObj, 0x10U));
-    if (!slot) slot = g_players.FindAllyByPlayer(CRefAt<void*>(transObj, 0x28U));
-    if (!slot) return false;
-    auto& ctx = *slot;
-    void* ally = ctx.identity.player.load(std::memory_order_acquire);
-
-    void* gm = CRefAt<void*>(ally, kOffUPlayerBtnMsgSlot2Owner);
-    if (!IsUnitLive(gm)) {
-        return false;
-    }
-
-    ctx.telemetry.scene_camp_wingdrakes.fetch_add(1, std::memory_order_relaxed);
-    const bool isIntro200 = IsUnitUGm063_200(gm);
-    Logf("[INTERACT] Ally triggered Camp Wingdrake uGm063=%p (uGm063_200=%u).",
-         gm, isIntro200 ? 1U : 0U);
-
-    if (isIntro200) {
-        // Isolate uGm063_200 +0xD10 (intro drop used flag) so Ally riding before Host
-        // never clobbers Host's mode=0xC Castle Schrade / Safi / Alatreon intro drop.
-        outCtx      = slot;
-        outGm       = gm;
-        outSavedD10 = CRefAt<std::uint8_t>(gm, kOffUGm063IntroUsedFlag);
-        RefAt<std::uint8_t>(gm, kOffUGm063IntroUsedFlag) = ctx.interact.used_gm063_intro ? 1U : 0U;
-        return true;
-    }
-    return false;
-}
-
-void EndAllyYokuryuWarpOnEnter(LocalPlayerContext* slot, void* gm, std::uint8_t savedD10, bool didSwap) {
-    if (!didSwap || !gm || !IsUnitLive(gm)) {
-        return;
-    }
-    auto& ctx = *slot;
-    ctx.interact.used_gm063_intro = (CRefAt<std::uint8_t>(gm, kOffUGm063IntroUsedFlag) != 0U);
-    RefAt<std::uint8_t>(gm, kOffUGm063IntroUsedFlag) = savedD10;
-}
-
-bool HandleAllyModoridamaUpdate(void* act, bool origRes) {
-    if (origRes || !act || !g_base) {
-        return origRes;
-    }
-    void* ally = CRefAt<void*>(act, 0x28U);
-    auto* slot = g_players.FindAllyByPlayer(ally);
-    if (!slot || !IsUnitLive(ally)) {
-        return origRes;
-    }
-    auto& ctx = *slot;
-
-    // Exact fade-wait stall point in cActUseItemModoridama::onUpdate (0x1417A8040):
-    // case 4 -> sets act+0x34 = 5, act+0x80 = 1; case 5/6 ticks act+0x84 down to <= 0.0f,
-    // then 0x1417A8940..0x1417A8987 polls global Host screen-fade byte DAT_14500DED0+0x204 forever.
-    const std::int32_t state = CRefAt<std::int32_t>(act, 0x34U);
-    const std::uint8_t lifted = CRefAt<std::uint8_t>(act, 0x80U);
-    const float timer = CRefAt<float>(act, 0x84U);
-    if (state < 5 || lifted == 0U || timer > 0.0f) {
-        return false;
-    }
-
-    if (!ctx.policy.enable_farcaster_warp.load(std::memory_order_relaxed)) {
-        Logf("[INTERACT] Ally Farcaster warp disabled; ending Modoridama action cleanly without softlock.");
-        return true;
-    }
-
-    FastTravelMsg48 msg{};
-    msg.vft         = reinterpret_cast<void*>(g_base + kRvaVftMsgFastTravel48);
-    msg.unk08       = 0ULL;
-    msg.destQuat[3] = 1.0f;
-    msg.mode        = 7;
-
-    void* sArea = ReadGlobalPtr(g_base, kRvaGlobalSMhArea);
-    const std::int32_t areaId = sArea ? CRefAt<std::int32_t>(sArea, kOffSMhAreaAreaId) : -1;
-    if (areaId == 0xCA) {
-        msg.mode = 5; // st202 Special Arena
-    }
-
-    if (areaId == kAreaIdTrainingArea) {
-        // Exact st504 branch (0x1417A8A25..0x1417A8A8C)
-        msg.destPos[0]  = CRefAt<float>(ally, 0x13C80U);
-        msg.destPos[1]  = CRefAt<float>(ally, 0x13C84U);
-        msg.destPos[2]  = CRefAt<float>(ally, 0x13C88U);
-        msg.destPos[3]  = 0.0f;
-        msg.destQuat[0] = CRefAt<float>(ally, 0x13C90U);
-        msg.destQuat[1] = CRefAt<float>(ally, 0x13C94U);
-        msg.destQuat[2] = CRefAt<float>(ally, 0x13C98U);
-        msg.destQuat[3] = CRefAt<float>(ally, 0x13C9CU);
+    if (!registry || id == 0U) {
+        original(passive);
+    } else if (auto* actor = CurrentSimContext()) {
+        check(*actor);
     } else {
-        // Exact nearest unlocked camp lookup (0x1417A8A9A..0x1417A8C67)
-        const std::int32_t sessIdx =
-            EngineFn<FnUPlayerGetIndexInSession_t>(g_base, kRvaFnUPlayerGetIndexInSession)(ally, 0x80U);
-        std::int32_t campSlot =
-            EngineFn<FnSessionToCampSlot_t>(g_base, kRvaFnSessionToCampSlot)(sessIdx);
-        if (campSlot < 0 || campSlot >= 4) {
-            campSlot = 0;
+        check(g_players.Host());
+        g_players.ForEachActiveAlly(check);
+    }
+}
+void RunGatherMessage(void* gimmick, void* message, FnUnitOnMessage_t original) {
+    const auto id = GetUnitMsgId(message);
+    auto* actor = FindInteractionSender(message, id);
+    if (!actor) {
+        HostSimContextScope world;
+        if (id == 0x0EU && g_players.AnyActiveAlly() && !IsUGm000SpecialNonPouch(gimmick) &&
+            !IsUGm000SlingerNode(gimmick)) {
+            const auto* pick = static_cast<const std::uint8_t*>(gimmick) + kOffUGm000PopPickData;
+            ReadPickSeed(pick);
         }
+        original(gimmick, message);
+        return;
+    }
+    SimContextScope scope(actor);
+    SourceContextScope source(actor);
+    const bool slinger = IsUGm000SlingerNode(gimmick);
+    if (id == 0x2EU && !ResolveInteractPolicy(*actor, actor->input.last_frame_input).Allows(
+            slinger ? MHW_ALLY_INTERACT_MASK_SLINGER : MHW_ALLY_INTERACT_MASK_GATHER)) return;
 
-        void* sCampList = ReadGlobalPtr(g_base, kRvaGlobalSCampList);
-        void* bestCampInfo = nullptr;
-        float bestDistSq   = 1e30f;
+    const auto* native = static_cast<std::uint8_t*>(gimmick) + kOffUGm000PopPickData;
+    const auto seed = ReadPickSeed(native);
+    if (slinger || IsUGm000SpecialNonPouch(gimmick) || !HasPick(seed.data.data.data()) ||
+        CRefAt<std::uint8_t>(gimmick, 0x282U) == 0x3BU ||
+        (CRefAt<std::uint32_t>(gimmick, kOffUGm000FlagsE14) & 0x400U) != 0U) {
+        const auto readAmmo = [actor]() {
+            const auto* player = actor->identity.player.load(std::memory_order_acquire);
+            if (!IsUnitLive(player)) return std::uint64_t{0};
+            const auto* holder = static_cast<const std::uint8_t*>(player) + kOffUPlayerSlingerHolder;
+            const auto type = CRefAt<std::uint32_t>(holder, kOffSlingerHolderType);
+            const auto count = type < 0x1EU ? CRefAt<std::uint32_t>(holder, 0x10U + type * 0x18U) : 0U;
+            return (std::uint64_t{type} << 32U) | count;
+        };
+        const auto before = slinger && id == 0x0EU ? readAmmo() : 0U;
+        original(gimmick, message);
+        if (id == 0x0EU && slinger && readAmmo() != before) {
+            actor->interact.has_picked_slinger = true;
+            actor->telemetry.scene_pickups.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
+    }
 
-        if (sCampList && sArea) {
-            const float ax = CRefAt<float>(ally, kOffUPlayerPos + 0U);
-            const float ay = CRefAt<float>(ally, kOffUPlayerPos + 4U);
-            const float az = CRefAt<float>(ally, kOffUPlayerPos + 8U);
-            auto fnCampUnlocked = EngineFn<FnUPlayerU8_t>(g_base, kRvaFnCampIsUnlocked);
-            auto fnGetCampSpawn = EngineFn<FnAreaGetCampSpawn_t>(g_base, kRvaFnAreaGetCampSpawn);
-            const std::size_t slotOff = static_cast<std::size_t>(campSlot) * 0x10U;
-
-            for (std::size_t i = 0U; i < kMaxSCampListEntries; ++i) {
-                void* campGm = CRefAt<void*>(sCampList, kOffSCampListEntries + i * kStrideSCampListEntry);
-                if (!IsUnitLive(campGm) || fnCampUnlocked(campGm) == 0U) {
-                    continue;
-                }
-                std::int32_t campIdx = CRefAt<std::int32_t>(campGm, 0xC24U);
-                if (campIdx == -1) {
-                    campIdx = 0;
-                }
-                if (campIdx < 0) {
-                    continue;
-                }
-                void* campInfo = fnGetCampSpawn(sArea, static_cast<std::uint32_t>(campIdx));
-                if (!campInfo) {
-                    continue;
-                }
-                const float cx     = CRefAt<float>(campInfo, slotOff + 0U);
-                const float cy     = CRefAt<float>(campInfo, slotOff + 4U);
-                const float cz     = CRefAt<float>(campInfo, slotOff + 8U);
-                const float yawDeg = CRefAt<float>(campInfo, 0x100U);
-                if (cx == 0.0f && cy == 0.0f && cz == 0.0f && yawDeg == 0.0f) {
-                    continue;
-                }
-                const float dx = ax - cx;
-                const float dy = ay - cy;
-                const float dz = az - cz;
-                const float d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < bestDistSq) {
-                    bestDistSq   = d2;
-                    bestCampInfo = campInfo;
-                }
+    auto state = PickFor(*actor, native, seed);
+    if ((id == 0x0DU || id == 0x0EU || id == 0x0FU || id == 0x2EU) &&
+        !HasPick(state->pick.data.data())) return;
+    GatherRequest request{gimmick, *state};
+    struct RestoreRequest {
+        GatherRequest* previous;
+        ~RestoreRequest() { g_gather_request = previous; }
+    } restore{g_gather_request};
+    g_gather_request = &request;
+    ActorLootRoll roller(*actor);
+    original(gimmick, message);
+}void RunWedgeMessage(void* beetle, void* message, FnUnitOnMessage_t original) {
+    const auto id = GetUnitMsgId(message);
+    auto* actor = CurrentSimContext();
+    if (id == 0x2EU) {
+        const auto* hit = CRefAt<void*>(message, 0x10U);
+        const auto* unit = hit ? CRefAt<void*>(hit, 0x20U) : nullptr;
+        if (IsUnitLive(unit)) {
+            actor = g_players.FindByPlayer(unit);
+            if (!actor) actor = g_players.FindByCam(unit);
+        }
+    }
+    if (!actor) actor = &g_players.Host();
+    SimContextScope scope(actor);
+    SourceContextScope source(actor);
+    if (id == 0U) {
+        const auto entry = CRefAt<std::uint32_t>(beetle, kOffUGimmickPassiveObj + 0x70U);
+        std::lock_guard<std::mutex> lock(g_wedge_mutex);
+        auto it = g_wedge_scores.find(beetle);
+        if (it != g_wedge_scores.end()) {
+            const auto& score = it->second[actor->identity.slot_id];
+            if (score.owner.Get() == actor && score.entry_id == entry) {
+                RefAt<std::int32_t>(message, 0x30U) = 100 - score.score;
+                return;
             }
         }
-
-        if (bestCampInfo) {
-            const std::size_t slotOff = static_cast<std::size_t>(campSlot) * 0x10U;
-            msg.destPos[0] = CRefAt<float>(bestCampInfo, slotOff + 0U);
-            msg.destPos[1] = CRefAt<float>(bestCampInfo, slotOff + 4U);
-            msg.destPos[2] = CRefAt<float>(bestCampInfo, slotOff + 8U);
-            msg.destPos[3] = 0.0f;
-            const float halfRad = CRefAt<float>(bestCampInfo, 0x100U) * 0.0174532925f * 0.5f;
-            msg.destQuat[0] = 0.0f;
-            msg.destQuat[1] = std::sin(halfRad);
-            msg.destQuat[2] = 0.0f;
-            msg.destQuat[3] = std::cos(halfRad);
-        } else {
-            // Exact fallback (0x1417A8CCE): return to saved launch transform (act+0x70, negated X/Z basis).
-            msg.destPos[0] = CRefAt<float>(act, 0x70U);
-            msg.destPos[1] = CRefAt<float>(act, 0x74U);
-            msg.destPos[2] = CRefAt<float>(act, 0x78U);
-            msg.destPos[3] = 0.0f;
-            const float rx[3] = {-CRefAt<float>(act, 0x40U), -CRefAt<float>(act, 0x44U), -CRefAt<float>(act, 0x48U)};
-            const float ry[3] = { CRefAt<float>(act, 0x50U),  CRefAt<float>(act, 0x54U),  CRefAt<float>(act, 0x58U)};
-            const float rz[3] = {-CRefAt<float>(act, 0x60U), -CRefAt<float>(act, 0x64U), -CRefAt<float>(act, 0x68U)};
-            BasisRowsToQuaternion(rx, ry, rz, msg.destQuat);
+    }
+    if (id == 0U && !actor->ResidesInNativeSingletons()) {
+        const auto* player = actor->identity.player.load(std::memory_order_acquire);
+        if (IsUnitLive(player)) {
+            RefAt<std::int32_t>(message, 0x30U) = 100 - EvaluateWedgeScore(beetle);
+            return;
         }
     }
-
-    void** allyVft = CRefAt<void**>(ally, 0U);
-    if (allyVft && allyVft[0xA0U / 8U]) {
-        reinterpret_cast<FnUnitOnMessage_t>(allyVft[0xA0U / 8U])(ally, &msg);
-    }
-
-    ctx.telemetry.scene_farcaster_warps.fetch_add(1, std::memory_order_relaxed);
-    Logf("[INTERACT] Ally Farcaster fast-travel dispatched (area=0x%X, mode=%d, dest=%.1f, %.1f, %.1f).",
-         static_cast<unsigned>(areaId), msg.mode, msg.destPos[0], msg.destPos[1], msg.destPos[2]);
-    return true;
+    original(beetle, message);
 }
 
+std::int32_t EvaluateWedgeScore(void* beetle) {
+    using Evaluate = std::int32_t(__fastcall*)(void*);
+    const auto score = EngineFn<Evaluate>(g_base, kRvaFnUAnimal036Score)(beetle);
+    if (auto* actor = CurrentSimContext()) {
+        const auto entry = CRefAt<std::uint32_t>(beetle, kOffUGimmickPassiveObj + 0x70U);
+        std::lock_guard<std::mutex> lock(g_wedge_mutex);
+        g_wedge_scores[beetle][actor->identity.slot_id] = {PlayerContextRef(actor), entry, score};
+    }
+    return score;
+}
+
+void UpdateWedgeCollider(void* beetle, FnVoidPtr_t original) {
+    if (!g_players.AnyActiveAlly()) {
+        original(beetle);
+        return;
+    }
+    SimContextScope scope(&g_players.Host());
+    const auto aiming = [](const void* player) {
+        return IsUnitLive(player) && (CRefAt<std::uint32_t>(player, kOffUPlayerSpecialFlags1) & 8U) != 0U;
+    };
+    bool enabled = aiming(GetHostMainPlayer(ReadGlobalPtr(g_base, kRvaGlobalSPlayer)));
+    g_players.ForEachActiveAlly([&](const LocalPlayerContext& actor) {
+        enabled |= aiming(actor.identity.player.load(std::memory_order_acquire));
+    });
+    auto& latch = RefAt<std::uint8_t>(beetle, 0x1B74U);
+    if (enabled == (latch != 0U)) return;
+
+    const auto node = CRefAt<std::int32_t>(beetle, 0x944U);
+    auto* collider = CRefAt<void*>(beetle, 0x868U);
+    if (IsUnitLive(CRefAt<void*>(beetle, 0x850U)) && collider && node != -1) {
+        using CreateNode = void(__fastcall*)(void*, std::uint32_t, std::int32_t, std::uint8_t, std::uint8_t);
+        EngineFn<CreateNode>(g_base, kRvaFnCollCreateNodeFromIdx)(collider, 0U, node, enabled ? 1U : 0U, 0U);
+    }
+    latch = enabled ? 1U : 0U;
+}
+
+std::uint8_t RequestGimmickBroadcast(void* players, void* player) {
+    auto* actor = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    if (!actor || !actor->IsActive()) return IsHostMainPlayer(players, player) ? 1U : 0U;
+    if (void* gimmicks = ReadGlobalPtr(g_base, kRvaGlobalSGimmick)) {
+        g_pending_gimmick_broadcast.store(gimmicks, std::memory_order_release);
+    }
+    // The native action still sets the actor flags and clears receiver+68.
+    return 0U;
+}
+
+void DeliverGimmickBroadcasts(void* gimmicks, FnVoidPtr_t original) {
+    if (g_pending_gimmick_broadcast.exchange(nullptr, std::memory_order_acq_rel) == gimmicks) {
+        RefAt<std::uint8_t>(gimmicks, 0x2B6U) = 1U;
+    }
+    HostSimContextScope world;
+    original(gimmicks);
+}
+
+void ClearInteractionStage() {
+    g_pending_gimmick_broadcast.store(nullptr, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_pick_seed_mutex);
+    g_pick_seeds.clear();
+}
+bool HandleAllyGimmickOnMessage(void* gm, void* msg, LocalPlayerContext*& sender, std::uint32_t& msgId) {
+    if (!gm || !msg) return false;
+    msgId = GetUnitMsgId(msg);
+    sender = FindInteractionSender(msg, msgId);
+    if (msgId == 0x0DU || msgId == 0x46U) return IsBackgroundHover(msg);
+    if (!sender) return false;
+    auto& ctx = *sender;
+
+    if (IsUnitUGm000(gm) || IsCampWingdrake(gm) || IsUnitWedgeBeetle(gm)) return false;
+    return !IsStageGimmick(gm) || !ResolveInteractPolicy(ctx, ctx.input.last_frame_input).Allows(kInteractMaskStageGimmick);
+}
+
+
+const void* PeekActorPick(void* native) {
+    using Peek = const void*(__fastcall*)(const void*);
+    return EngineFn<Peek>(g_base, kRvaFnPopPickPeek)(ResolvePickupData(native));
+}
+
+void* DequeueScenePick(void* native, void* output) {
+    using Dequeue = void*(__fastcall*)(void*, void*);
+    void* pick = ResolvePickupData(native);
+    auto* item = EngineFn<Dequeue>(g_base, kRvaFnPopPickDequeue)(pick, output);
+    if (g_loot_roller && g_loot_roller == CurrentSimContext() && !g_loot_roller->HasWorldAuthority() &&
+        EngineFn<std::uint8_t(__fastcall*)(const void*)>(g_base, kRvaFnPopPickHasItem)(item)) {
+        auto& count = g_gather_request ? g_loot_roller->telemetry.scene_pickups
+                                       : g_loot_roller->telemetry.scene_carves;
+        count.fetch_add(1, std::memory_order_relaxed);
+    }
+    return item;
+}
+
+std::uint8_t CanActorCarve(void* holder, std::uint32_t variant, FnEmPopHolderCanCarve_t original) {
+    auto* actor = CurrentSimContext();
+    if (!actor || actor->HasWorldAuthority()) return original(holder, variant);
+    const auto* native = static_cast<const std::uint8_t*>(holder) + 0xA20U;
+    const auto state = PickFor(*actor, native, ReadPickSeed(native));
+    alignas(16) std::uint8_t holderView[0xB48U]{};
+    std::memcpy(holderView + 0xA20U, state->pick.data.data(), state->pick.data.size());
+    RefAt<void*>(holderView, 0xB28U) = CRefAt<void*>(holder, 0xB28U);
+    RefAt<void*>(holderView, 0xB40U) = CRefAt<void*>(holder, 0xB40U);
+    return original(holderView, variant);
+}
+
+void RetireCarveResource(void* enemy, void* unit, FnUnitOnMessage_t original) {
+    if (g_carve_commit_unit == unit && IsUnitLive(unit) && g_players.AnyActiveAlly()) {
+        const std::size_t holder = IsUnitEnemy(unit) ? kOffUEnemyHagitori : kOffUEmDetachHagitori;
+        const auto* native = static_cast<const std::uint8_t*>(unit) + holder + 0xA20U;
+        const auto seed = ReadPickSeed(native);
+        if (HasPick(seed.data.data.data())) {
+            if (HasPick(native)) return;
+            bool available = false;
+            g_players.ForEachActiveAlly([&](LocalPlayerContext& actor) {
+                const auto state = PickFor(actor, native, seed);
+                available |= HasPick(state->pick.data.data());
+            });
+            if (available) return;
+        }
+    }
+    original(enemy, unit);
+}
+
+void CommitActorCarve(void* holder) {
+    const auto nativeCommit = EngineFn<FnVoidPtr_t>(g_base, kRvaFnNativeCarveCommit);
+    auto* actor = CurrentSimContext();
+    if (!actor || actor->HasWorldAuthority()) {
+        nativeCommit(holder);
+        return;
+    }
+
+    const auto* native = static_cast<std::uint8_t*>(holder) + 0xA20U;
+    auto state = PickFor(*actor, native, ReadPickSeed(native));
+    if (!HasPick(state->pick.data.data())) return;
+
+    // The commit reads the source and detached-part references, materializes
+    // the result text, and mutates the embedded loot ring.
+    alignas(16) std::uint8_t holderView[0xBD1U]{};
+    std::memcpy(holderView + 0xA20U, state->pick.data.data(), state->pick.data.size());
+    std::memcpy(holderView + 0xB28U, static_cast<std::uint8_t*>(holder) + 0xB28U, 0xA9U);
+    ActorLootRoll roller(*actor);
+    nativeCommit(holderView);
+    std::memcpy(state->pick.data.data(), holderView + 0xA20U, state->pick.data.size());
+}
+
+void DisableGatherResource(void* gimmick, std::uintptr_t target) {
+    // Ordinary gathering nodes remain registered until each live participant
+    // has consumed its bank. One-shot and slinger drops use the world path.
+    if (g_players.AnyActiveAlly() && !IsUGm000SpecialNonPouch(gimmick) &&
+        !IsUGm000SlingerNode(gimmick) && CRefAt<std::uint8_t>(gimmick, 0x282U) != 0x3BU) {
+        const auto* native = static_cast<std::uint8_t*>(gimmick) + kOffUGm000PopPickData;
+        const auto seed = ReadPickSeed(native);
+        if (HasPick(seed.data.data.data())) {
+            if (HasPick(native)) return;
+            bool available = false;
+            g_players.ForEachActiveAlly([&](LocalPlayerContext& actor) {
+                const auto state = PickFor(actor, native, seed);
+                available |= HasPick(state->pick.data.data());
+            });
+            if (available) return;
+        }
+    }
+    HostSimContextScope world;
+    EngineFn<FnVoidPtr_t>(g_base, target)(gimmick);
+}
+extern "C" std::uint32_t __fastcall AccessGatherField(void* gimmick, std::uintptr_t resume,
+                                                     std::uint32_t input) {
+    DetourActiveGuard guard;
+    const auto site = resume - g_base - 5U;
+    auto* request = g_gather_request && g_gather_request->gimmick == gimmick ? g_gather_request : nullptr;
+    auto& worldFlags = RefAt<std::uint32_t>(gimmick, kOffUGm000FlagsE14);
+    auto& flags = request ? request->state.flags : worldFlags;
+    auto& animation = request ? request->state.animation : RefAt<std::uint32_t>(gimmick, kOffUGm000PickCacheE04);
+    switch (site) {
+    case kRvaHookGatherCancelRequest:
+    case kRvaHookGatherCommitRequest:
+        flags &= ~(1U << 4);
+        break;
+    case kRvaHookGatherSetRequest:
+        flags |= 1U << 4;
+        break;
+    case kRvaHookGatherStartCache:
+    case kRvaHookGatherCommitCache:
+        animation = input;
+        break;
+    case kRvaHookGatherCommitItem:
+        (request ? request->state.result : RefAt<std::uint32_t>(gimmick, 0xE00U)) = input;
+        break;
+    case kRvaHookGatherCommitFlagsEarly:
+    case kRvaHookGatherCommitFlagsActive:
+    case kRvaHookGatherCommitFlagsResult:
+        flags = request ? input & kActorGatherBits : input;
+        break;
+    case kRvaHookGatherCommitFlagsEnd:
+        flags &= ~(1U << 9);
+        break;
+    }
+    return request ? (worldFlags & ~kActorGatherBits) | flags : worldFlags;
+}
+void RunActorInteraction(void* action, FnVoidPtr_t original) {
+    const auto* player = CRefAt<void*>(action, 0x28U);
+    auto* actor = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    SimContextScope scope(actor, kSimFlagNone, 0.0f, actor != nullptr);
+    original(action);
+}
+
+std::uint8_t CanRegisterHouseBed(void* players, void* player) {
+    if (IsHostMainPlayer(players, player)) return 1U;
+    auto* actor = IsUnitLive(player) ? g_players.FindActiveAllyByPlayer(player) : nullptr;
+    if (!actor || !actor->CanInteractWorldServices() ||
+        !IsUnitLive(CRefAt<void*>(player, kOffUPlayerBtnMsgSlot2Owner))) return 0U;
+    using Resolve = void*(__fastcall*)(void*);
+    return IsUnitLive(EngineFn<Resolve>(g_base, kRvaFnResolveActionPlayer)(player)) ? 1U : 0U;
+}
+
+void RunBatteryUpdate(void* battery, FnVoidPtr_t original) {
+    BatteryOperators operators{battery, {}};
+    LocalPlayerContext* selected = nullptr;
+    auto* view = CurrentViewFocusContext();
+    for (std::size_t index = 0; index < operators.seats.size(); ++index) {
+        const auto* occupant = CRefAt<void*>(battery, 0xDB8U + index * 0x18U);
+        if (!IsUnitLive(occupant)) continue;
+        auto* owner = g_players.FindByPlayer(occupant);
+        operators.seats[index] = PlayerContextRef(owner);
+        if (!owner) continue;
+        if (!selected || owner == view || (selected != view && owner->IsHost())) selected = owner;
+    }
+    struct RestoreOperators {
+        const BatteryOperators* previous;
+        ~RestoreOperators() { g_battery_operators = previous; }
+    } restore{std::exchange(g_battery_operators, &operators)};
+    SimContextScope scope(selected);
+    original(battery);
+}
+
+extern "C" void __fastcall StoreBatteryAim(void* model, float value, std::uint32_t offset) {
+    DetourActiveGuard guard;
+    RefAt<float>(model, offset) = value;
+    if (!g_battery_operators) return;
+    for (const auto& seat : g_battery_operators->seats) {
+        const auto* owner = seat.Get();
+        if (!owner) continue;
+        const auto* player = owner->identity.player.load(std::memory_order_acquire);
+        if (!IsUnitLive(player) || CRefAt<const void*>(player, 0xE600U) != g_battery_operators->battery) continue;
+        if (void* equipment = CRefAt<void*>(player, 0xEEC0U); equipment && equipment != model) {
+            RefAt<float>(equipment, offset) = value;
+        }
+    }
+}
+void RunOverlapGimmick(void* gimmick, void* message, FnUnitOnMessage_t original) {
+    LocalPlayerContext* owner = nullptr;
+    if (GetUnitMsgId(message) == 0x35U) {
+        const auto* overlap = CRefAt<void*>(message, 0x10U);
+        const auto* player = overlap ? CRefAt<void*>(overlap, 0x20U) : nullptr;
+        if (IsUnitLive(player)) owner = g_players.FindByPlayer(player);
+        if (owner && !owner->CanInteractWorldServices()) return;
+    }
+    SimContextScope scope(owner, kSimFlagNone, 0.0f, owner != nullptr);
+    SourceContextScope source(owner, owner != nullptr);
+    original(gimmick, message);
+}
+
+void RunLifeRideRequest(void* enemy, void* player, FnUEnemyLifeRideReq_t original) {
+    auto* actor = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    SimContextScope scope(actor);
+    SourceContextScope source(actor);
+    std::lock_guard<std::recursive_mutex> lock(g_life_ride_mutex);
+    original(enemy, player);
+}
+
+void AssignLifeRideOccupant(void* manager, void* player, FnUEnemyLifeRideReq_t original) {
+    std::lock_guard<std::recursive_mutex> lock(g_life_ride_mutex);
+    original(manager, player);
+}
+
+void UpdateLifeRideOccupancy(void* manager, FnVoidPtr_t original) {
+    HostSimContextScope world;
+    std::lock_guard<std::recursive_mutex> lock(g_life_ride_mutex);
+    original(manager);
+}
+
+void* ResolveCampSelectionOperand() {
+    auto* camp = ReadGlobalPtr(g_base, kRvaGlobalSCampList);
+    auto* owner = CurrentProjectedContext();
+    if (!owner || !camp) return camp;
+    auto& selection = g_camp_selection[owner->identity.slot_id];
+    if (selection.owner.Get() != owner) {
+        selection.owner = PlayerContextRef(owner);
+        RefAt<std::int32_t>(selection.operand.data(), 0x1BCU) = CRefAt<std::int32_t>(camp, 0x1BCU);
+    }
+    return selection.operand.data();
+}
+
+void RunTimelineInteraction(void* receiver, void* command, FnUnitOnMessage_t original) {
+    const auto* player = CRefAt<void*>(receiver, 8U);
+    auto* owner = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    SimContextScope scope(owner);
+    SourceContextScope source(owner);
+    original(receiver, command);
+}
+
+void CommitActorSiegeArea(void* players, std::int32_t area) {
+    if (!CurrentContextHasWorldAuthority()) return;
+    using Commit = void(__fastcall*)(void*, std::int32_t);
+    EngineFn<Commit>(g_base, kRvaFnSiegeAreaCommit)(players, area);
+}
+
+void SendLifeRidePacket(void* network, void* packet, std::uint32_t session) {
+    const auto* actor = CurrentSourceContext();
+    if (actor && !actor->HasNetworkAuthority()) return;
+    using Send = void(__fastcall*)(void*, void*, std::uint32_t);
+    EngineFn<Send>(g_base, kRvaFnSendCombatStatePacket)(network, packet, session);
+}
+void CancelInteraction(void* buttonMessage, FnVoidPtr_t original) {
+    auto* player = CRefAt<void*>(buttonMessage, kOffCBtnMsgPlayerPtr);
+    auto* owner = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    SimContextScope scope(owner);
+    SourceContextScope source(owner);
+    original(buttonMessage);
+}
+void RunYokuryuWarp(void* transition, FnVoidPtr_t original) {
+    auto* player = CRefAt<void*>(transition, 0x10U);
+    auto* owner = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    SimContextScope scope(owner, kSimFlagNone, 0.0f, owner != nullptr);
+    struct TransportScope {
+        void* previous;
+        ~TransportScope() { g_intro_transport = previous; }
+    } transport{std::exchange(g_intro_transport, owner ? CRefAt<void*>(player, kOffUPlayerBtnMsgSlot2Owner) : nullptr)};
+    original(transition);
+    if (owner && IsUnitLive(g_intro_transport) && IsCampWingdrake(g_intro_transport)) {
+        owner->telemetry.scene_camp_wingdrakes.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+extern "C" std::uint8_t __fastcall ResolveGm063Intro(void* gimmick, std::uintptr_t resume) {
+    DetourActiveGuard guard;
+    const auto site = resume - g_base - 5U;
+    auto& native = RefAt<std::uint8_t>(gimmick, kOffUGm063IntroUsedFlag);
+    std::lock_guard<std::mutex> lock(g_transport_intro_mutex);
+    if (site == kRvaHookGm063IntroReset) {
+        g_transport_intro.erase(gimmick);
+        native = 0U;
+        return 0U;
+    }
+
+    auto* actor = CurrentSimContext();
+    if (!actor || gimmick != g_intro_transport || !IsUnitLive(gimmick) || !IsUnitUGm063(gimmick)) {
+        if (site == kRvaHookGm063IntroCommit) native = 1U;
+        return native;
+    }
+    // Keep the native byte as the host's persistent value, including loaded state.
+    if (actor->HasWorldAuthority()) {
+        if (site == kRvaHookGm063IntroCommit) native = 1U;
+        return native;
+    }
+    const auto id = CRefAt<std::uint32_t>(gimmick, kOffUGimmickPassiveObj + 0x70U);
+    auto& cell = g_transport_intro[gimmick][actor->identity.slot_id];
+    if (cell.owner.Get() != actor || cell.entry_id != id) {
+        cell = {PlayerContextRef(actor), id, 0U};
+    }
+    if (site == kRvaHookGm063IntroCommit) cell.used = 1U;
+    return cell.used;
+}
+
+std::uint8_t RunFarcasterAction(void* action, FnModoridamaUpdate_t original) {
+    auto* player = CRefAt<void*>(action, 0x28U);
+    auto* owner = IsUnitLive(player) ? g_players.FindByPlayer(player) : nullptr;
+    SimContextScope scope(owner);
+    return original(action);
+}
+
+std::uint8_t CanCompleteFarcaster(void* players, void* player) {
+    if (const auto* actor = CurrentSimContext(); actor && !actor->HasWorldAuthority() &&
+        actor->identity.player.load(std::memory_order_acquire) == player && IsUnitLive(player)) {
+        return actor->policy.enable_farcaster_warp.load(std::memory_order_relaxed) ? 1U : 0U;
+    }
+    return IsHostMainPlayer(players, player) ? 1U : 0U;
+}
 } // namespace mhw_ally

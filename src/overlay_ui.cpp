@@ -1,6 +1,7 @@
 #include "overlay_ui.h"
 
 #include "ally_input.h"
+#include "ally_interact.h"
 #include "ally_state.h"
 #include "engine_1523.h"
 #include "game_hooks.h"
@@ -129,6 +130,7 @@ const char* InteractKindName(std::int32_t kind) {
         case MHW_ALLY_INTERACT_KIND_CARVE:          return "Carve";
         case MHW_ALLY_INTERACT_KIND_CAMP_WINGDRAKE: return "Camp Wingdrake";
         case MHW_ALLY_INTERACT_KIND_WEDGE_BEETLE:   return "Wedge Beetle";
+        case kInteractStageGimmick:                return "Stage Gimmick";
         default:                                    return "None";
     }
 }
@@ -156,7 +158,6 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     }
     ui->SameLine(0.0f, 6.0f * uiScale);
     if (ui->Button("Despawn All", buttonSize)) {
-        g_focus.ResetToHost();
         g_players.ForEachAlly([](LocalPlayerContext& slot) {
             slot.identity.req_spawn.store(false, std::memory_order_release);
             slot.identity.req_despawn.store(true, std::memory_order_release);
@@ -193,7 +194,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     if (ui->Button("Return to Host", buttonSize)) g_focus.ResetToHost();
 
     const std::int32_t state = ally.identity.state.load(std::memory_order_acquire);
-    const bool hasExtApi = g_ui_selected_slot == kPrimaryAllySlotId && HasExternalInputProvider();
+    const bool hasExtApi = HasExternalInputProviderForSlot(g_ui_selected_slot);
 
     MhwAllyObservation obs{};
     const bool hasObs = ally.obs.CopyLatestObservation(obs);
@@ -273,7 +274,11 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         mode = kModeMirror;
     }
     static const char* const kModes[] = {
-        "Standby", "Basic Move", "Mirror Host", "Recorded Replay", "Direct Gamepad (2P+)"
+        "Standby",
+        "Basic Move",
+        "Mirror Host",
+        "Recorded Replay",
+        "Direct Gamepad (2P+)"
     };
     ui->SetNextItemWidth(260.0f * uiScale);
     if (ui->Combo("Mode###ctrl_mode", &mode, kModes, 5)) {
@@ -419,7 +424,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         const bool isReplaying = (rec.state == MHW_ALLY_RECORDER_REPLAYING);
 
         if (!isRecording) {
-            if (ui->Button("Record Host###rec_start", MhwOvlVec2{0.0f, 0.0f})) {
+            if (ui->Button("Record Focus###rec_start", MhwOvlVec2{0.0f, 0.0f})) {
                 if (StartInputRecording()) {
                     std::snprintf(g_ui_rec_msg, sizeof(g_ui_rec_msg), "Recording started.");
                 }
@@ -435,7 +440,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         if (!isReplaying) {
             ui->BeginDisabled(isRecording || rec.sampleCount == 0U);
             if (ui->Button("Start Replay###rep_start", MhwOvlVec2{0.0f, 0.0f})) {
-                SetReplayOptions(g_ui_replay_speed, g_ui_replay_loop, g_ui_replay_align);
+                SetReplayOptionsForSlot(ally, g_ui_replay_speed, g_ui_replay_loop, g_ui_replay_align);
                 if (StartInputReplayForSlot(ally, true)) {
                     std::snprintf(g_ui_rec_msg, sizeof(g_ui_rec_msg), "Replay started.");
                 }
@@ -467,7 +472,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
             replayOptsChanged = true;
         }
         if (replayOptsChanged) {
-            SetReplayOptions(g_ui_replay_speed, g_ui_replay_loop, g_ui_replay_align);
+            SetReplayOptionsForSlot(ally, g_ui_replay_speed, g_ui_replay_loop, g_ui_replay_align);
         }
 
         ui->SetNextItemWidth(180.0f * uiScale);
@@ -605,7 +610,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->EndDisabled();
 
         bool reapplyRev = (loadoutSpec.meal.reapplyOnRevive != 0U);
-        if (ui->Checkbox("Re-apply Meal on Auto-Revive###meal_rev", &reapplyRev)) {
+        if (ui->Checkbox("Re-apply Meal on Revive###meal_rev", &reapplyRev)) {
             loadoutSpec.meal.reapplyOnRevive = reapplyRev ? 1U : 0U;
             loadoutSpec.flags |= MHW_ALLY_LOADOUT_FLAG_MEAL;
             specChanged = true;
@@ -754,7 +759,6 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     bool dmg = g_engine_cfg.enable_online_dmg_auth.load(std::memory_order_relaxed);
     bool hb  = ally.policy.enable_hurtbox.load(std::memory_order_relaxed);
     bool hp  = ally.policy.keep_hp_full.load(std::memory_order_relaxed);
-    bool rev = ally.policy.auto_revive.load(std::memory_order_relaxed);
     if (ui->Checkbox("Enable Authentic Ally Hitstop (0x142035720)", &hs)) {
         ally.policy.enable_hitstop.store(hs, std::memory_order_relaxed);
     }
@@ -767,12 +771,9 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     if (ui->Checkbox("Keep Ally HP Full (Prevent Carting)", &hp)) {
         ally.policy.keep_hp_full.store(hp, std::memory_order_relaxed);
     }
-    if (ui->Checkbox("Auto-Revive Ally on Faint (3s Delay)", &rev)) {
-        ally.policy.auto_revive.store(rev, std::memory_order_relaxed);
-    }
 
     bool vpouch = ally.policy.use_virtual_pouch.load(std::memory_order_relaxed);
-    if (ui->Checkbox("Independent Ally Virtual Pouch (Zero Host Cost)", &vpouch)) {
+    if (ui->Checkbox("Consume Ally Pouch Items (Uncheck = Infinite Use)", &vpouch)) {
         ally.policy.use_virtual_pouch.store(vpouch, std::memory_order_relaxed);
     }
     ui->SameLine(0.0f, 8.0f * uiScale);
@@ -787,10 +788,6 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ally.policy.allow_auto_sheathe.store(autoSh, std::memory_order_relaxed);
     }
 
-    bool indAggro = ally.policy.enable_independent_aggro.load(std::memory_order_relaxed);
-    if (ui->Checkbox("Independent Combat Aggro (Non-Mirror msg 0x16)", &indAggro)) {
-        ally.policy.enable_independent_aggro.store(indAggro, std::memory_order_relaxed);
-    }
     bool aimRay = ally.policy.enable_engine_aim_raycast.load(std::memory_order_relaxed);
     if (ui->Checkbox("Real Engine 3D Aim Raycast (sCollision)", &aimRay)) {
         ally.policy.enable_engine_aim_raycast.store(aimRay, std::memory_order_relaxed);
@@ -801,7 +798,7 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
     }
 
     bool sceneInt = ally.policy.enable_scene_interact.load(std::memory_order_relaxed);
-    if (ui->Checkbox("Enable Scene Interaction (Safe Whitelist)", &sceneInt)) {
+    if (ui->Checkbox("Enable Scene Interaction", &sceneInt)) {
         ally.policy.enable_scene_interact.store(sceneInt, std::memory_order_relaxed);
     }
     if (sceneInt) {
@@ -819,18 +816,11 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         maskChanged |= ui->CheckboxFlags("Camp Wingdrake###im_cw", &mask, MHW_ALLY_INTERACT_MASK_CAMP_WINGDRAKE);
         ui->SameLine(0.0f, 10.0f * uiScale);
         maskChanged |= ui->CheckboxFlags("Wedge Beetle###im_wb", &mask, MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE);
+        maskChanged |= ui->CheckboxFlags("Stage Gimmicks / Siege###im_gm", &mask, kInteractMaskStageGimmick);
         ui->Unindent(18.0f * uiScale);
         if (maskChanged) {
             ally.policy.interact_allow_mask.store(mask, std::memory_order_relaxed);
         }
-    }
-
-    bool traceMisses = g_engine_cfg.trace_mp_misses.load(std::memory_order_relaxed);
-    if (ui->Checkbox("Trace Blocked MainPlayer Gates (Log)", &traceMisses)) {
-        if (traceMisses) {
-            ResetMpMissTracer();
-        }
-        g_engine_cfg.trace_mp_misses.store(traceMisses, std::memory_order_relaxed);
     }
 
     // ---- Expanded Live Telemetry (Observation Snapshot + Atomics) ----
@@ -930,9 +920,9 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
 
         ui->TableNextRow(0.0f);
         ui->TableNextColumn(); ui->TextDisabled("Combat / Sim");
-        std::snprintf(buf, sizeof(buf), "Tgts=%u  Aggro=%llu  Ray=%llu  |  HS=%llu  DmgAuth=%llu",
+        std::snprintf(buf, sizeof(buf), "Tgts=%u  Combat msgs=%llu  Ray=%llu  |  HS=%llu  DmgAuth=%llu",
                       static_cast<unsigned>(hasObs ? obs.self.combatTargetCount : 0U),
-                      static_cast<unsigned long long>(ally.telemetry.independent_aggro_syncs.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(ally.telemetry.combat_states_received.load(std::memory_order_relaxed)),
                       static_cast<unsigned long long>(ally.telemetry.aim_raycasts.load(std::memory_order_relaxed)),
                       static_cast<unsigned long long>(ally.telemetry.hitstop_triggers.load(std::memory_order_relaxed)),
                       static_cast<unsigned long long>(ally.telemetry.dmg_auth_allows.load(std::memory_order_relaxed)));
@@ -1019,13 +1009,12 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         ui->TableNextColumn(); ui->Text(buf);
 
         ui->TableNextRow(0.0f);
-        ui->TableNextColumn(); ui->TextDisabled("mVPad / Gates");
-        std::snprintf(buf, sizeof(buf), "Bits=0x%012llX  L=(%.2f, %.2f)  Mash=%llu  Misses=%llu",
+        ui->TableNextColumn(); ui->TextDisabled("mVPad");
+        std::snprintf(buf, sizeof(buf), "Bits=0x%012llX  L=(%.2f, %.2f)  Mash=%llu",
                       static_cast<unsigned long long>(ally.telemetry.last_vpad_bits.load(std::memory_order_relaxed)),
                       ally.telemetry.last_vpad_lx.load(std::memory_order_relaxed),
                       ally.telemetry.last_vpad_ly.load(std::memory_order_relaxed),
-                      static_cast<unsigned long long>(ally.telemetry.mash_pulses.load(std::memory_order_relaxed)),
-                      static_cast<unsigned long long>(g_engine_telemetry.mp_trace_hits.load(std::memory_order_relaxed)));
+                      static_cast<unsigned long long>(ally.telemetry.mash_pulses.load(std::memory_order_relaxed)));
         ui->TableNextColumn(); ui->Text(buf);
 
         ui->EndTable();

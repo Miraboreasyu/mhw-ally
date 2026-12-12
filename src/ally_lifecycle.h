@@ -24,7 +24,12 @@ void SnapAllyCameraImmediate(void* ally, void* cam, float pitchDeg, float yawDeg
 
 void TickAllyLifecyclePre(void* sPl);
 void TickAllyLifecyclePost(void* sPl);
-void UpgradeAllyToPlMaster(LocalPlayerContext& ctx, void* pl);
+void ReconcileAllySessionMemberIndices(void* sPl);
+void RegisterLocalPlMaster(LocalPlayerContext& ctx, void* ctrl);
+void FinishAllyPlMasterUpgrade(LocalPlayerContext& ctx, void* pl);
 void ApplyAllyMealBuffs(LocalPlayerContext& ctx, void* sPl, void* pl);
+void PreparePlayerInitialReset(LocalPlayerContext& ctx, void* pl);
+void ClearPlayerInitialSpawnOverride(LocalPlayerContext& ctx, void* pl);
+void ResolveResetSpawnPosition(void* area, std::int32_t member, float* position, float* rotation);
 
 } // namespace mhw_ally

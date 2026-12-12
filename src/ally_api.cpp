@@ -30,35 +30,41 @@ namespace {
 // Never acquire g_ext_provider_lock while holding g_c11_cb_lock!
 SRWLOCK                 g_c11_reg_lock = SRWLOCK_INIT;
 SRWLOCK                 g_c11_cb_lock  = SRWLOCK_INIT;
-MhwAllyInputCallbackFn  g_c11_cb_fn    = nullptr;
-void*                   g_c11_cb_user  = nullptr;
-std::atomic<bool>       g_c11_cb_set{false};
+MhwAllyInputCallbackFn  g_c11_cb_fn[kMaxLocalPlayers]   = {};
+void*                   g_c11_cb_user[kMaxLocalPlayers] = {};
+std::atomic<std::uint32_t> g_c11_cb_mask{0U};
 
 class C11InputProvider final : public IAllyInputProvider {
 public:
     const char* Name() const override { return "ExternalC11Api"; }
 
-    void Sample(const AllyInputContext& /*ctx*/, AllyFrameInput& out) override {
+    void Sample(const AllyInputContext& ctx, AllyFrameInput& out) override {
         out = AllyFrameInput{};
         if (g_shutting_down.load(std::memory_order_acquire)) {
             return;
         }
 
+        auto& target = ctx.ctx ? *ctx.ctx : g_players.PrimaryAlly();
+        const std::uint32_t slotId = target.identity.slot_id;
+        if (slotId >= kMaxLocalPlayers) {
+            return;
+        }
+
         AcquireSRWLockShared(&g_c11_cb_lock);
-        const MhwAllyInputCallbackFn fn = g_c11_cb_fn;
-        void* const userData = g_c11_cb_user;
+        const MhwAllyInputCallbackFn fn = g_c11_cb_fn[slotId];
+        void* const userData = g_c11_cb_user[slotId];
         if (!fn) {
             ReleaseSRWLockShared(&g_c11_cb_lock);
             return;
         }
 
         MhwAllyObservation obs{};
-        if (!g_players.PrimaryAlly().obs.CopyLatestObservation(obs)) {
+        if (!target.obs.CopyLatestObservation(obs)) {
             MhwAlly_ZeroBytes(&obs, sizeof(obs));
             obs.structSize  = static_cast<std::uint32_t>(sizeof(obs));
             obs.valid       = 0U;
             obs.areaId      = -1;
-            obs.controlMode = static_cast<std::uint32_t>(g_players.PrimaryAlly().policy.mode.load(std::memory_order_relaxed));
+            obs.controlMode = static_cast<std::uint32_t>(target.policy.mode.load(std::memory_order_relaxed));
         }
 
         MhwAllyFrameInput cIn{};
@@ -67,11 +73,21 @@ public:
         ReleaseSRWLockShared(&g_c11_cb_lock);
 
         MhwAllyFrameInputToInternal(cIn, out);
-        g_players.PrimaryAlly().telemetry.api_callbacks.fetch_add(1ULL, std::memory_order_relaxed);
+        target.telemetry.api_callbacks.fetch_add(1ULL, std::memory_order_relaxed);
     }
 };
 
 C11InputProvider g_c11_provider;
+
+LocalPlayerContext* ResolveApiAllySlot(std::uint32_t slotId) noexcept {
+    if (slotId <= kHostSlotId || slotId >= kMaxLocalPlayers) return nullptr;
+    return &g_players.Slot(slotId);
+}
+
+LocalPlayerContext* ResolveApiAnySlot(std::uint32_t slotId) noexcept {
+    if (slotId >= kMaxLocalPlayers) return nullptr;
+    return &g_players.Slot(slotId);
+}
 
 std::wstring GetModuleDirW(HMODULE mod) {
     wchar_t buf[MAX_PATH] = {};
@@ -163,12 +179,17 @@ void MHW_ALLY_CALL Api_RequestRefillPouch(void) {
     g_players.PrimaryAlly().identity.req_refill_pouch.store(true, std::memory_order_release);
 }
 
-bool MHW_ALLY_CALL Api_SetControlMode(std::int32_t mode) {
-    if (mode < kModeStandby || mode > kModeReplay) {
+bool MHW_ALLY_CALL Api_SetSlotControlMode(std::uint32_t slotId, std::int32_t mode) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx || mode < kModeStandby || mode > kModeGamepad) {
         return false;
     }
-    g_players.PrimaryAlly().policy.mode.store(mode, std::memory_order_relaxed);
+    ctx->policy.mode.store(mode, std::memory_order_relaxed);
     return true;
+}
+
+bool MHW_ALLY_CALL Api_SetControlMode(std::int32_t mode) {
+    return Api_SetSlotControlMode(kPrimaryAllySlotId, mode);
 }
 
 std::int32_t MHW_ALLY_CALL Api_GetControlMode(void) {
@@ -198,7 +219,10 @@ bool MHW_ALLY_CALL Api_GetInteractPolicy(
     return true;
 }
 
-bool MHW_ALLY_CALL Api_SetInputCallback(MhwAllyInputCallbackFn fn, void* userData) {
+bool MHW_ALLY_CALL Api_SetSlotInputCallback(std::uint32_t slotId, MhwAllyInputCallbackFn fn, void* userData) {
+    if (!ResolveApiAllySlot(slotId)) {
+        return false;
+    }
     AcquireSRWLockExclusive(&g_c11_reg_lock);
     if (fn && (g_retiring_for_unload.load(std::memory_order_acquire) ||
                g_shutting_down.load(std::memory_order_acquire))) {
@@ -207,30 +231,32 @@ bool MHW_ALLY_CALL Api_SetInputCallback(MhwAllyInputCallbackFn fn, void* userDat
     }
 
     if (fn == nullptr) {
-        // Step 1: Unregister from ally_input FIRST (acquires g_ext_provider_lock Exclusive,
-        // draining any in-flight C11InputProvider::Sample() before we clear fn/userData).
-        SetExternalInputProvider(nullptr);
+        SetExternalInputProviderForSlot(slotId, nullptr);
         AcquireSRWLockExclusive(&g_c11_cb_lock);
-        g_c11_cb_fn   = nullptr;
-        g_c11_cb_user = nullptr;
-        g_c11_cb_set.store(false, std::memory_order_release);
+        g_c11_cb_fn[slotId]   = nullptr;
+        g_c11_cb_user[slotId] = nullptr;
+        g_c11_cb_mask.fetch_and(~(1U << slotId), std::memory_order_release);
         ReleaseSRWLockExclusive(&g_c11_cb_lock);
         ReleaseSRWLockExclusive(&g_c11_reg_lock);
-        Logf("[API ] External C11 input callback cleared.");
+        Logf("[API ] External C11 input callback cleared (slot=%u).", slotId);
         return true;
     }
 
-    // Acquire g_c11_cb_lock Exclusive (drains any in-flight call to an earlier fn), then publish.
     AcquireSRWLockExclusive(&g_c11_cb_lock);
-    g_c11_cb_fn   = fn;
-    g_c11_cb_user = userData;
-    g_c11_cb_set.store(true, std::memory_order_release);
+    g_c11_cb_fn[slotId]   = fn;
+    g_c11_cb_user[slotId] = userData;
+    g_c11_cb_mask.fetch_or(1U << slotId, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_c11_cb_lock);
 
-    SetExternalInputProvider(&g_c11_provider);
+    SetExternalInputProviderForSlot(slotId, &g_c11_provider);
     ReleaseSRWLockExclusive(&g_c11_reg_lock);
-    Logf("[API ] External C11 input callback registered (%p).", reinterpret_cast<const void*>(fn));
+    Logf("[API ] External C11 input callback registered (slot=%u, %p).",
+         slotId, reinterpret_cast<const void*>(fn));
     return true;
+}
+
+bool MHW_ALLY_CALL Api_SetInputCallback(MhwAllyInputCallbackFn fn, void* userData) {
+    return Api_SetSlotInputCallback(kPrimaryAllySlotId, fn, userData);
 }
 
 bool MHW_ALLY_CALL Api_HasExternalInput(void) {
@@ -370,6 +396,163 @@ void MHW_ALLY_CALL Api_Shutdown(void) {
     MhwAlly_Shutdown();
 }
 
+std::int32_t MHW_ALLY_CALL Api_GetSlotLifecycleState(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAnySlot(slotId);
+    return ctx ? ctx->identity.state.load(std::memory_order_acquire) : kStateIdle;
+}
+
+bool MHW_ALLY_CALL Api_RequestSlotSpawn(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx || g_retiring_for_unload.load(std::memory_order_acquire)) return false;
+    ctx->identity.req_spawn.store(true, std::memory_order_release);
+    return true;
+}
+
+bool MHW_ALLY_CALL Api_RequestSlotDespawn(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) return false;
+    ctx->identity.req_despawn.store(true, std::memory_order_release);
+    return true;
+}
+
+bool MHW_ALLY_CALL Api_RequestSlotTeleportToHost(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) return false;
+    ctx->identity.req_teleport.store(true, std::memory_order_release);
+    return true;
+}
+
+bool MHW_ALLY_CALL Api_RequestSlotRefillPouch(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) return false;
+    ctx->identity.req_refill_pouch.store(true, std::memory_order_release);
+    return true;
+}
+
+std::int32_t MHW_ALLY_CALL Api_GetSlotControlMode(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    return ctx ? ctx->policy.mode.load(std::memory_order_relaxed) : kModeStandby;
+}
+
+bool MHW_ALLY_CALL Api_HasSlotExternalInput(std::uint32_t slotId) {
+    return HasExternalInputProviderForSlot(slotId);
+}
+
+bool MHW_ALLY_CALL Api_GetSlotObservation(std::uint32_t slotId, MhwAllyObservation* outObs) {
+    auto* ctx = ResolveApiAnySlot(slotId);
+    if (!ctx || !outObs) return false;
+    if (outObs->structSize != 0U && outObs->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyObservation))) {
+        return false;
+    }
+    MhwAllyObservation snap{};
+    const bool valid = ctx->obs.CopyLatestObservation(snap);
+    *outObs = snap;
+    return valid;
+}
+
+bool MHW_ALLY_CALL Api_SetSlotControlProfile(std::uint32_t slotId, const MhwAllyControlProfile* profile) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx || !profile || profile->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyControlProfile))) {
+        return false;
+    }
+    return ctx->inventory.SetControlProfile(*profile);
+}
+
+bool MHW_ALLY_CALL Api_GetSlotControlProfile(std::uint32_t slotId, MhwAllyControlProfile* outProfile) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx || !outProfile) return false;
+    if (outProfile->structSize != 0U && outProfile->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyControlProfile))) {
+        return false;
+    }
+    ctx->inventory.GetControlProfile(*outProfile);
+    return true;
+}
+
+bool MHW_ALLY_CALL Api_SetSlotLoadoutSpec(std::uint32_t slotId, const MhwAllyLoadoutSpec* spec) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx || !spec || spec->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyLoadoutSpec))) {
+        return false;
+    }
+    return ctx->inventory.SetLoadoutSpec(*spec);
+}
+
+bool MHW_ALLY_CALL Api_GetSlotLoadoutSpec(std::uint32_t slotId, MhwAllyLoadoutSpec* outSpec) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx || !outSpec) return false;
+    if (outSpec->structSize != 0U && outSpec->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyLoadoutSpec))) {
+        return false;
+    }
+    ctx->inventory.GetLoadoutSpec(*outSpec);
+    return true;
+}
+
+bool MHW_ALLY_CALL Api_ClearSlotLoadoutSpec(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) return false;
+    ctx->inventory.ClearLoadoutSpec();
+    return true;
+}
+
+bool MHW_ALLY_CALL Api_ApplySlotMealNow(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) return false;
+    ctx->identity.req_apply_meal.store(true, std::memory_order_release);
+    return ctx->identity.state.load(std::memory_order_acquire) == kStateActive;
+}
+
+std::uint32_t MHW_ALLY_CALL Api_GetSlotPouchItemCount(std::uint32_t slotId, std::uint32_t itemId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    return ctx ? ctx->inventory.pouch.GetCount(itemId) : 0U;
+}
+
+std::int32_t MHW_ALLY_CALL Api_ModifySlotPouchItem(std::uint32_t slotId, std::uint32_t itemId, std::int32_t delta, std::uint32_t* outStatus) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) {
+        if (outStatus) *outStatus = 0U;
+        return delta;
+    }
+    return ctx->inventory.pouch.Modify(itemId, delta, outStatus);
+}
+
+std::int32_t MHW_ALLY_CALL Api_CraftSlotByRecipe(std::uint32_t slotId, std::uint32_t recipeIdx, std::int32_t count) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    return ctx ? ctx->CraftByRecipe(recipeIdx, count) : 0;
+}
+
+std::int32_t MHW_ALLY_CALL Api_CraftSlotByResultItem(std::uint32_t slotId, std::uint32_t resultItemId, std::int32_t count) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    return ctx ? ctx->CraftByResultItem(resultItemId, count) : 0;
+}
+
+bool MHW_ALLY_CALL Api_StartSlotReplay(std::uint32_t slotId, bool loop, float speed, bool alignStartPos) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) return false;
+    if (speed < 0.05f || speed > 8.0f) speed = 1.0f;
+    SetReplayOptionsForSlot(*ctx, speed, loop, alignStartPos);
+    const bool ok = StartInputReplayForSlot(*ctx, true);
+    if (ok && !HasExternalInputProviderForSlot(slotId)) {
+        ctx->policy.mode.store(kModeReplay, std::memory_order_relaxed);
+    }
+    return ok;
+}
+
+bool MHW_ALLY_CALL Api_StopSlotReplay(std::uint32_t slotId) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx) return false;
+    StopInputReplayForSlot(*ctx);
+    return true;
+}
+
+bool MHW_ALLY_CALL Api_GetSlotRecorderStatus(std::uint32_t slotId, MhwAllyRecorderStatus* outStatus) {
+    auto* ctx = ResolveApiAllySlot(slotId);
+    if (!ctx || !outStatus) return false;
+    if (outStatus->structSize != 0U && outStatus->structSize < static_cast<std::uint32_t>(sizeof(MhwAllyRecorderStatus))) {
+        return false;
+    }
+    GetInputRecorderStatusForSlot(*ctx, *outStatus);
+    return true;
+}
+
 const MhwAllyApiV1 g_ally_api_v1 = {
     MHW_ALLY_MAGIC,
     MHW_ALLY_API_VERSION,
@@ -413,24 +596,52 @@ const MhwAllyApiV1 g_ally_api_v1 = {
     &Api_LoadRecording,
     &Api_GetRecorderStatus,
 
-    &Api_Shutdown
+    &Api_Shutdown,
+
+    &Api_GetSlotLifecycleState,
+    &Api_RequestSlotSpawn,
+    &Api_RequestSlotDespawn,
+    &Api_RequestSlotTeleportToHost,
+    &Api_RequestSlotRefillPouch,
+    &Api_SetSlotControlMode,
+    &Api_GetSlotControlMode,
+    &Api_SetSlotInputCallback,
+    &Api_HasSlotExternalInput,
+    &Api_GetSlotObservation,
+    &Api_SetSlotControlProfile,
+    &Api_GetSlotControlProfile,
+    &Api_SetSlotLoadoutSpec,
+    &Api_GetSlotLoadoutSpec,
+    &Api_ClearSlotLoadoutSpec,
+    &Api_ApplySlotMealNow,
+    &Api_GetSlotPouchItemCount,
+    &Api_ModifySlotPouchItem,
+    &Api_CraftSlotByRecipe,
+    &Api_CraftSlotByResultItem,
+    &Api_StartSlotReplay,
+    &Api_StopSlotReplay,
+    &Api_GetSlotRecorderStatus
 };
 
 } // namespace
 
 void ShutdownAllyApi() {
     AcquireSRWLockExclusive(&g_c11_reg_lock);
-    SetExternalInputProvider(nullptr);
+    for (std::uint32_t slot = kPrimaryAllySlotId; slot < kMaxLocalPlayers; ++slot) {
+        SetExternalInputProviderForSlot(slot, nullptr);
+    }
     AcquireSRWLockExclusive(&g_c11_cb_lock);
-    g_c11_cb_fn   = nullptr;
-    g_c11_cb_user = nullptr;
-    g_c11_cb_set.store(false, std::memory_order_release);
+    for (std::uint32_t slot = 0U; slot < kMaxLocalPlayers; ++slot) {
+        g_c11_cb_fn[slot]   = nullptr;
+        g_c11_cb_user[slot] = nullptr;
+    }
+    g_c11_cb_mask.store(0U, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_c11_cb_lock);
     ReleaseSRWLockExclusive(&g_c11_reg_lock);
 }
 
 bool HasC11InputCallback() {
-    return g_c11_cb_set.load(std::memory_order_acquire);
+    return g_c11_cb_mask.load(std::memory_order_acquire) != 0U;
 }
 
 } // namespace mhw_ally

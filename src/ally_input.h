@@ -10,6 +10,8 @@
 
 namespace mhw_ally {
 
+std::int32_t ReadScopeMouseWheel(void* mouse);
+
 struct AllyFrameInput {
     std::uint64_t vpad_bits = 0ULL;
     float         lx = 0.0f;
@@ -59,6 +61,39 @@ struct AllyFrameInput {
 
 struct LocalPlayerContext;
 
+struct InputBank;
+struct PlayerTransientBank;
+
+class PlayerBankScope {
+public:
+    PlayerBankScope() = default;
+    ~PlayerBankScope() { Leave(); }
+    PlayerBankScope(const PlayerBankScope&) = delete;
+    PlayerBankScope& operator=(const PlayerBankScope&) = delete;
+    void Enter(LocalPlayerContext* owner, LocalPlayerContext* controlFocus, bool inputQuery = false) noexcept;
+    void Leave() noexcept;
+
+private:
+    InputBank* previous_input_ = nullptr;
+    PlayerTransientBank* previous_player_ = nullptr;
+    bool entered_ = false;
+};
+
+class InputQueryScope {
+public:
+    InputQueryScope() noexcept;
+    ~InputQueryScope();
+
+private:
+    PlayerBankScope banks_;
+};
+
+void TickPhysicalInput(void* pad, void(__fastcall* move)(void*));
+void TickPhysicalKeyboard(void* keyboard, void(__fastcall* move)(void*));
+void AdvanceVirtualInput(LocalPlayerContext& ctx, const AllyFrameInput& input, float dt);
+std::uint32_t ReadInputBlockMask() noexcept;
+void TickLocalPlayerTransients();
+
 struct AllyInputContext {
     LocalPlayerContext* ctx = nullptr;
     void*  ally         = nullptr;
@@ -78,7 +113,9 @@ public:
 };
 
 void SetExternalInputProvider(IAllyInputProvider* provider);
+void SetExternalInputProviderForSlot(std::uint32_t slotId, IAllyInputProvider* provider);
 bool HasExternalInputProvider();
+bool HasExternalInputProviderForSlot(std::uint32_t slotId);
 bool IsEffectiveMirrorMode(const LocalPlayerContext& ctx);
 void SampleAllyInput(std::int32_t mode, const AllyInputContext& ctx, AllyFrameInput& out);
 void MhwAllyFrameInputToInternal(const MhwAllyFrameInput& src, AllyFrameInput& dst);
@@ -89,6 +126,7 @@ void StopInputRecording();
 bool StartInputReplayForSlot(LocalPlayerContext& ctx, bool resetCursor = true);
 void StopInputReplayForSlot(LocalPlayerContext& ctx);
 bool ConsumeReplayStartResetRequest(LocalPlayerContext& ctx);
+void SetReplayOptionsForSlot(LocalPlayerContext& ctx, float speed, bool loopEnabled, bool alignStartPos);
 void GetInputRecorderStatusForSlot(const LocalPlayerContext& ctx, MhwAllyRecorderStatus& outStatus);
 bool StartInputReplay(bool resetCursor = true);
 void StopInputReplay();

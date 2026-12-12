@@ -6,15 +6,10 @@ namespace mhw_ally {
 
 struct EngineConfig {
     std::atomic<bool> enable_online_dmg_auth{true};
-    std::atomic<bool> trace_mp_misses{false};
 };
 
-struct EngineTelemetry {
-    std::atomic<std::uint64_t> mp_trace_hits{0};
-};
 
 extern EngineConfig g_engine_cfg;
-extern EngineTelemetry g_engine_telemetry;
 extern bool g_saved_line10_mt_bit;
 extern void*             g_allyPlMasterVft[kPlMasterVftCloneCount];
 extern std::atomic<bool> g_allyPlMasterVftReady;

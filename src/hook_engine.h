@@ -42,7 +42,7 @@ bool WaitForDetoursToDrain(std::uint32_t timeoutMs = 200U);
 
 class HookArena {
 public:
-    bool Init(std::uintptr_t mod_base, std::size_t size = 0x4000);
+    bool Init(std::uintptr_t mod_base, std::size_t size = 0x20000);
     std::uint8_t* Alloc(std::size_t n);
     void Shutdown();
 
@@ -65,7 +65,7 @@ struct InlineHook {
 
 bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
                            const std::uint8_t* expected, std::size_t copy_len,
-                           void* detour, void** out_orig);
+                           void* detour, void** out_orig, std::size_t rel32Offset = 0U);
 
 // Direct replacement hook (no trampoline needed — used for compact leaf getters/gates)
 bool InstallDirectReplaceHook(InlineHook& h, const char* name, std::uintptr_t site,
@@ -73,6 +73,26 @@ bool InstallDirectReplaceHook(InlineHook& h, const char* name, std::uintptr_t si
                               void* detour);
 
 bool InstallRelativeCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                             const std::uint8_t* expected, std::size_t verify_len, void* detour);
+
+// Replaces the seven-byte call [r8+0xA0] while retaining the original call ABI.
+bool InstallVirtualCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                            const std::uint8_t* expected, std::size_t verify_len, void* detour);
+
+// Replaces cmp byte ptr [rax+disp32], 0 with a call that returns the comparison flags.
+bool InstallByteCompareHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                            const std::uint8_t* expected, std::size_t verify_len, void* detour);
+
+// Replaces one audited position-independent instruction with an operand thunk.
+bool InstallInstructionCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                                const std::uint8_t* expected, std::size_t verify_len, void* detour);
+
+// Replaces a RIP-relative pointer load into RAX, RCX, or RDX with a call that supplies that register.
+bool InstallPointerLoadHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                            const std::uint8_t* expected, std::size_t verify_len, void* detour);
+
+// Replaces mov rcx, r8 / jmp [rax+0x60] while retaining the native tail dispatch ABI.
+bool InstallDrawDispatchHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
                              const std::uint8_t* expected, std::size_t verify_len, void* detour);
 
 // Returns true if the site was cleanly restored (or was never installed).

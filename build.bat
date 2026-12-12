@@ -25,6 +25,9 @@ if errorlevel 1 (
 
 if not exist "build" mkdir "build"
 
+ml64.exe /nologo /c /WX /Fo"build\ally_presentation_x64.obj" "src\ally_presentation_x64.asm"
+if errorlevel 1 exit /b 1
+
 echo [BUILD] Compiling mhw_ally.dll ...
 cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /I"include" /I"src" ^
     "src\dllmain.cpp" ^
@@ -35,10 +38,18 @@ cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNI
     "src\ally_pouch.cpp" ^
     "src\ally_input.cpp" ^
     "src\ally_interact.cpp" ^
+    "src\ally_fishing.cpp" ^
     "src\ally_hud.cpp" ^
+    "src\ally_fade.cpp" ^
+    "src\ally_object_scope.cpp" ^
+    "src\ally_presentation.cpp" ^
+    "src\ally_time.cpp" ^
+    "build\ally_presentation_x64.obj" ^
     "src\ally_sim.cpp" ^
     "src\ally_lifecycle.cpp" ^
+    "src\ally_loadout.cpp" ^
     "src\game_hooks.cpp" ^
+    "src\world_delivery.cpp" ^
     "src\overlay_ui.cpp" ^
     "src\ally_api.cpp" ^
     /Fe:"build\mhw_ally.dll" ^

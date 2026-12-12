@@ -17,14 +17,18 @@
 #include "ally_input.h"
 #include "../include/mhw_ally_api.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <memory>
 #include <unordered_map>
 
 namespace mhw_ally {
+
+bool IsUnitByDti(const void* unit, std::uintptr_t targetDtiRva) noexcept;
 
 enum AllyLifecycleState : std::int32_t {
     kStateIdle = 0,
@@ -54,15 +58,24 @@ struct PendingDtorPair {
 
 constexpr std::size_t kMaxPendingDtors = 8U;
 
-struct AllyVirtualPadState {
-    std::uint64_t cur_vpad_bits = 0ULL;
-    std::uint64_t trig_vpad_bits = 0ULL;
-    float lx = 0.0f;
-    float ly = 0.0f;
-    float rx = 0.0f;
-    float ry = 0.0f;
-    bool mash_trigger = false;
-    std::uint8_t mash_phase = 0U;
+struct InputBank {
+    std::array<std::uint8_t, 0x14F8U - 0xBACU> pad{};
+    std::array<std::uint8_t, 0x27D0U - 0x13E0U> keyboard{};
+    std::array<std::uint8_t, 0x1550U - 0x108U> mouse{};
+    std::array<std::uint8_t, 0x15070U - 0x146C8U> gui{};
+    std::uint64_t frame = ~std::uint64_t{0};
+    bool initialized = false;
+    bool mash_phase = false;
+    bool lost_physical_focus = false;
+};
+
+struct PlayerTransientBank {
+    std::uint32_t controller_update_latch = 0;
+    std::int32_t sequences[6] = {-1, -1, -1, -1, -1, -1};
+    std::uint8_t latch = 0;
+    std::uint8_t pending = 0;
+    float timers[3] = {};
+    float mount_stamina = 0.0f;
 };
 
 constexpr std::size_t kMaxLocalPlayers = 4U;
@@ -76,7 +89,6 @@ enum class PlayerDriverKind : std::int32_t {
 enum SimExecFlags : std::uint32_t {
     kSimFlagNone = 0U,
     kSimFlagUseVirtualCam = 1U << 0,
-    kSimFlagSuppressHostInput = 1U << 1,
     kSimFlagHudFocus = 1U << 2
 };
 
@@ -86,7 +98,11 @@ struct PlayerIdentityState {
     std::uint64_t synthetic_steam_id = 0ULL;
     std::int32_t member_idx = -1;
     std::uint64_t last_applied_revive_count = 0ULL;
+    std::atomic<bool> awaiting_respawn{false};
+    bool initial_reset_pending = false;
+    bool clear_initial_spawn_override_on_reset = false;
     std::atomic<std::int32_t>  state{kStateIdle};
+    std::atomic<std::uint64_t> generation{0};
     std::atomic<void*>    player{nullptr};
     std::atomic<void*>    ctrl{nullptr};
     std::atomic<void*>    cam{nullptr};
@@ -95,7 +111,6 @@ struct PlayerIdentityState {
     PendingDtorPair       pending_dtors[kMaxPendingDtors]{};
     std::int32_t               ticket_wait_frames = 0;
     std::int32_t               spawn_area_id = -1;
-    float                 dead_elapsed_sec = 0.0f;
     std::atomic<bool>     req_spawn{false};
     std::atomic<bool>     req_despawn{false};
     std::atomic<bool>     req_teleport{false};
@@ -129,6 +144,9 @@ struct PlayerReplayState {
     bool active = false;
     bool first_sample = true;
     bool need_align_start_pos = false;
+    float playback_speed = 1.0f;
+    bool loop_enabled = false;
+    bool align_start_pos = true;
     std::atomic<bool> need_reset_transient{false};
     std::uint32_t cursor_idx = 0U;
     float playback_t = 0.0f;
@@ -153,30 +171,55 @@ struct PlayerInputState {
     float                 orbit_angle = 0.0f;
     std::int32_t               active_pulse_bit = -1;
     std::int32_t               active_pulse_rem = 0;
-    AllyVirtualPadState   virtual_pad{};
+    InputBank bank;
+};
+
+constexpr std::size_t kOffQuestStatRecord = 0x17088U;
+
+struct QuestStatBank {
+    std::mutex mutex;
+    std::array<std::uint8_t, 0x17138U - kOffQuestStatRecord> record{};
 };
 
 struct PlayerInventoryState;
 
-class ShadowControlSave {
+class WorkingSave {
 public:
-    ShadowControlSave() = default;
-    ShadowControlSave(const ShadowControlSave&) = delete;
-    ShadowControlSave& operator=(const ShadowControlSave&) = delete;
+    class Access {
+    public:
+        explicit Access(const WorkingSave& save);
+        ~Access();
+        Access(const Access&) = delete;
+        Access& operator=(const Access&) = delete;
+        void* Get() const noexcept { return base_; }
+    private:
+        const WorkingSave& save_;
+        void* base_;
+    };
+
+    WorkingSave() = default;
+    WorkingSave(const WorkingSave&) = delete;
+    WorkingSave& operator=(const WorkingSave&) = delete;
 
     bool EnsureInit();
-    void* GetSynced(const PlayerInventoryState& inv);
+    void* GetSynced(const void* hostSave, LocalPlayerContext& ctx);
+    void RefreshPouchFrom(const void* hostSave);
+    bool Owns(const void* save) const noexcept { return save && save == base_.load(std::memory_order_acquire); }
+    void Reset();
     void Release();
 
 private:
-    SRWLOCK lock_ = SRWLOCK_INIT;
-    void* base_ = nullptr;
-    std::atomic<std::uint64_t> synced_gen_{0ULL};
+    void ResetLocked();
+    mutable SRWLOCK lock_ = SRWLOCK_INIT;
+    std::atomic<void*> base_{nullptr};
+    bool constructed_ = false;
+    std::atomic<bool> profile_overridden_{false};
+    std::uint64_t synced_gen_ = 0;
 };
 
 struct PlayerInventoryState {
+    WorkingSave working_save;
     AllyVirtualPouch pouch;
-    ShadowControlSave shadow_save;
     mutable SRWLOCK profile_lock = SRWLOCK_INIT;
     MhwAllyControlProfile profile{};
     std::atomic<bool> profile_override_fast{false};
@@ -221,46 +264,26 @@ struct PlayerCameraState {
     float reticle_pos[3] = {};
 };
 
-struct SnapshotItem {
-    std::uint32_t item_id = 0U;
-    std::uint32_t count   = 0U;
+struct NativePickData {
+    alignas(8) std::array<std::uint8_t, 0xF0U> data{};
 };
 
-struct NodeQuota {
-    std::int32_t  remaining         = 0;     // -1 = infinite, >= 0 = remaining ally picks/carves
-    std::uint32_t picks_done        = 0U;
-    std::uint32_t snapshot_count    = 0U;    // 0..16 finite ring-buffer entries snapshotted on first sight
-    SnapshotItem  snapshot_items[16] = {};
-    bool          saw_host_depleted = false; // tracks node depletion -> respawn refresh for uGm000
-    double        depleted_time_sec = -1.0;  // monotonic time when ally exhausted finite uGm000 quota
-    float         respawn_sec       = 0.0f;  // uGm000+0x8E8 (>0 = respawning node, 0 = one-shot drop)
-};
-
-struct PushedCand {
-    std::uint32_t entryId;
-    float pos[3];
-};
-
-struct SActBtnTail {
-    alignas(8) std::uint8_t regionA[kSizeSActBtnPerPlayerA]{};
-    std::uint8_t regionB[kSizeSActBtnPerPlayerB]{};
+struct LocalPickData {
+    NativePickData pick;
+    std::uint64_t generation = 0U;
+    std::uint32_t flags = 0;
+    std::uint32_t result = 0;
+    std::uint32_t animation = 0;
 };
 
 struct PlayerInteractState {
-    std::mutex quota_mutex;
-    std::unordered_map<const void*, NodeQuota> gm_quotas;
-    std::unordered_map<const void*, NodeQuota> carve_quotas;
-    std::uint64_t rng_state = 0x9E3779B97F4A7C15ULL;
+    std::mutex loot_mutex;
+    std::unordered_map<const void*, std::shared_ptr<LocalPickData>> loot;
+    std::array<std::uint32_t, 4> loot_seed{};
+    std::uint64_t loot_seed_generation = 0U;
+    bool has_picked_slinger = false;
     bool prev_wedge_beetle = false;
-    std::mutex push_mutex;
-    PushedCand pushed_cands[kMaxSActBtnCandidates]{};
-    std::size_t pushed_count = 0U;
-    AllyFrameInput frame_input{};
-    SActBtnTail sactbtn_tail{};
-    std::uint64_t sactbtn_history_gen = 0ULL;
-    bool                  has_picked_slinger = false;
-    bool                  used_gm063_intro = false;
-    bool                  prev_wingdrake = false;
+    bool prev_wingdrake = false;
 };
 
 struct PlayerPolicyState {
@@ -281,14 +304,12 @@ struct PlayerPolicyState {
     std::atomic<bool>    enable_hitstop{true};
     std::atomic<bool>    enable_hurtbox{true};
     std::atomic<bool>    keep_hp_full{false};
-    std::atomic<bool>    auto_revive{true};
     std::atomic<bool>    use_virtual_pouch{true};
     std::atomic<bool>     allow_auto_sheathe{false};
     std::atomic<bool>     enable_scene_interact{true};
-    std::atomic<bool>     enable_independent_aggro{true};
     std::atomic<bool>     enable_engine_aim_raycast{true};
     std::atomic<bool>     enable_farcaster_warp{true};
-    std::atomic<std::uint32_t> interact_allow_mask{MHW_ALLY_INTERACT_MASK_DEFAULT_SAFE};
+    std::atomic<std::uint32_t> interact_allow_mask{MHW_ALLY_INTERACT_MASK_ALL};
     std::uint32_t         prev_host_slinger_id = 0xFFFFFFFFU;
     std::uint32_t         prev_host_slinger_cnt = 0U;
     std::uint32_t         pending_mirror_item_id = 0U;
@@ -328,7 +349,7 @@ struct PlayerTelemetry {
     std::atomic<std::uint64_t> scene_farcaster_warps{0};
     std::atomic<std::uint64_t> farcaster_host_warps_blocked{0};
     std::atomic<std::uint64_t> craft_syncs{0};
-    std::atomic<std::uint64_t> independent_aggro_syncs{0};
+    std::atomic<std::uint64_t> combat_states_received{0};
     std::atomic<std::uint64_t> aim_raycasts{0};
     std::atomic<std::uint64_t> meal_applies{0};
     std::atomic<std::uint64_t> api_callbacks{0};
@@ -347,10 +368,10 @@ struct PlayerTelemetry {
 };
 
 struct PlayerHudSnapshot {
-    bool valid = false;
     std::int32_t item_bar_cursor = 0;
     std::int32_t ammo_bar_cursor = 0;
     std::int32_t coating_bar_cursor = -1;
+    std::uint32_t ballista_ammo_id = 0xCAU;
     std::uint8_t radial_wheel_state = 0U;
     std::uint8_t ghillie_hud_flag = 0U;
     std::uint8_t reticle_hud_flag = 0U;
@@ -372,9 +393,22 @@ struct PlayerObservationState {
     void ClearObservation();
 };
 
+struct PlayerCapabilities {
+    bool persistent_save_write = false;
+    bool uses_isolated_save = false;
+    bool network_authority = false;
+    bool world_authority = false;
+    bool world_service_interact = false;
+    bool resident_in_native_singletons = false;
+    bool runtime_ticket_spawned = false;
+};
+
 struct LocalPlayerContext {
     PlayerIdentityState identity;
+    PlayerCapabilities caps;
     PlayerInputState input;
+    PlayerTransientBank transient;
+    QuestStatBank quest_stats;
     PlayerInventoryState inventory;
     PlayerCameraState camera;
     PlayerCamColClone cam_col;
@@ -385,8 +419,19 @@ struct LocalPlayerContext {
     PlayerTelemetry telemetry;
 
     bool IsHost() const noexcept { return identity.is_host; }
+    bool CanWritePersistentSave() const noexcept { return caps.persistent_save_write; }
+    bool UsesIsolatedSave() const noexcept { return caps.uses_isolated_save; }
+    bool HasNetworkAuthority() const noexcept { return caps.network_authority; }
+    bool HasWorldAuthority() const noexcept { return caps.world_authority; }
+    bool CanInteractWorldServices() const noexcept { return caps.world_service_interact; }
+    bool ResidesInNativeSingletons() const noexcept { return caps.resident_in_native_singletons; }
+    bool IsRuntimeTicketSpawned() const noexcept { return caps.runtime_ticket_spawned; }
+    bool UsesNativeHardwareDriver() const noexcept {
+        return input.driver_kind.load(std::memory_order_relaxed) == static_cast<std::int32_t>(PlayerDriverKind::HostNative);
+    }
     bool IsActive() const noexcept { return identity.state.load(std::memory_order_acquire) == kStateActive; }
     bool IsNonIdle() const noexcept { return identity.state.load(std::memory_order_acquire) != kStateIdle; }
+    void ResetTransientState();
     void ResetTelemetry();
     std::int32_t CraftByRecipe(std::uint32_t recipeIdx, std::int32_t count);
     std::int32_t CraftByResultItem(std::uint32_t resultItemId, std::int32_t count);
@@ -403,6 +448,8 @@ public:
     LocalPlayerContext* FindByPlayer(const void* handle) noexcept;
     LocalPlayerContext* FindByCtrl(const void* handle) noexcept;
     LocalPlayerContext* FindByCam(const void* handle) noexcept;
+    LocalPlayerContext* FindOwnerContext(const void* unit) noexcept;
+    LocalPlayerContext* FindByOwnedUnit(const void* unit) noexcept;
     LocalPlayerContext* FindAllyByPlayer(const void* handle) noexcept;
     LocalPlayerContext* FindActiveAllyByPlayer(const void* handle) noexcept;
     LocalPlayerContext* FindAllyByCtrl(const void* handle) noexcept;
@@ -416,8 +463,8 @@ public:
     PendingDtorPair* BeginPendingDtor(void* ctrl) noexcept;
     bool AnyActiveAlly() const noexcept;
     bool AnyNonIdleAlly() const noexcept;
-    bool InitAllyShadowSaves();
-    void ReleaseAllShadowSaves();
+    bool AllocateAllyWorkingSaves();
+    void ReleaseAllWorkingSaves();
 
     template<class Fn>
     void ForEachAlly(Fn&& fn) {
@@ -443,46 +490,112 @@ struct FocusState {
 
     std::uint32_t GetViewFocusSlot() const noexcept { return view_focus_slot.load(std::memory_order_acquire); }
     std::uint32_t GetControlFocusSlot() const noexcept { return control_focus_slot.load(std::memory_order_acquire); }
-    void SetViewFocusSlot(std::uint32_t slot) noexcept { view_focus_slot.store(slot, std::memory_order_release); }
-    void SetControlFocusSlot(std::uint32_t slot) noexcept { control_focus_slot.store(slot, std::memory_order_release); }
+    void SetViewFocusSlot(std::uint32_t slot) noexcept;
+    void SetControlFocusSlot(std::uint32_t slot) noexcept;
     void SetFocusSlot(std::uint32_t slot) noexcept {
         SetViewFocusSlot(slot);
         SetControlFocusSlot(slot);
     }
     bool IsViewingAlly() const noexcept;
     bool IsControllingAlly() const noexcept;
-    void ClearIfSlot(std::uint32_t slotId) noexcept;
+    bool ClearIfSlot(std::uint32_t slotId) noexcept;
     void ResetToHost() noexcept;
     LocalPlayerContext* GetViewFocusContext() const noexcept;
     LocalPlayerContext* GetControlFocusContext() const noexcept;
 };
 
 bool IsSlotUsingLiveHostInput(const LocalPlayerContext& ctx) noexcept;
-bool IsSuppressingHostInput() noexcept;
 LocalPlayerContext* CurrentSimContext() noexcept;
-LocalPlayerContext* CurrentAllyContext() noexcept;
-inline bool IsInAllyExecContext() noexcept { return CurrentAllyContext() != nullptr; }
+LocalPlayerContext* CurrentSimSlot() noexcept;
+void* ResolveLocalPlMaster(LocalPlayerContext& owner, const void* player) noexcept;
+inline LocalPlayerContext* CurrentProjectedContext() noexcept {
+    auto* ctx = CurrentSimContext();
+    return ctx && !ctx->ResidesInNativeSingletons() ? ctx : nullptr;
+}
+inline LocalPlayerContext* CurrentIsolatedSaveContext() noexcept {
+    auto* ctx = CurrentSimContext();
+    return ctx && ctx->UsesIsolatedSave() ? ctx : nullptr;
+}
+inline bool CurrentContextHasWorldAuthority() noexcept {
+    const auto* ctx = CurrentSimContext();
+    return !ctx || ctx->HasWorldAuthority();
+}
+inline bool CurrentContextCanWritePersistentSave() noexcept {
+    const auto* ctx = CurrentSimContext();
+    return !ctx || ctx->CanWritePersistentSave();
+}
+LocalPlayerContext* CurrentRecipientContext() noexcept;
+LocalPlayerContext* CurrentSourceContext() noexcept;
+LocalPlayerContext* CurrentViewFocusContext() noexcept;
+LocalPlayerContext* CurrentControlFocusContext() noexcept;
 
 bool IsInHudFocusScope() noexcept;
 LocalPlayerContext* CurrentHudFocusContext() noexcept;
 bool IsCurrentContextViewFocus() noexcept;
 bool IsCurrentContextControlFocus() noexcept;
 
+class PlayerContextRef {
+public:
+    PlayerContextRef() noexcept = default;
+    explicit PlayerContextRef(LocalPlayerContext* ctx) noexcept;
+    LocalPlayerContext* Get() const noexcept;
+    LocalPlayerContext* Slot() const noexcept { return ctx_; }
+
+private:
+    LocalPlayerContext* ctx_ = nullptr;
+    std::uint64_t generation_ = 0;
+};
+
 class SimContextScope {
 public:
     explicit SimContextScope(LocalPlayerContext* ctx, std::uint32_t flags = kSimFlagNone,
-                             float virtualCamYaw = 0.0f) noexcept;
+                             float virtualCamYaw = 0.0f, bool enabled = true) noexcept;
     ~SimContextScope();
     SimContextScope(const SimContextScope&) = delete;
     SimContextScope& operator=(const SimContextScope&) = delete;
 
 private:
-    bool pushed_;
+    friend LocalPlayerContext* CurrentSimContext() noexcept;
+    friend LocalPlayerContext* CurrentSimSlot() noexcept;
+    friend LocalPlayerContext* CurrentHudFocusContext() noexcept;
+    friend bool IsInHudFocusScope() noexcept;
+    friend bool GetCurrentVirtualCamYaw(float& outYawRad) noexcept;
+
+    SimContextScope* previous_;
+    PlayerContextRef executor_;
+    std::uint32_t flags_;
+    float virtual_cam_yaw_;
+    bool enabled_;
+    PlayerBankScope banks_;
+};
+
+class SourceContextScope {
+public:
+    explicit SourceContextScope(LocalPlayerContext* source, bool enabled = true) noexcept;
+    ~SourceContextScope();
+    SourceContextScope(const SourceContextScope&) = delete;
+    SourceContextScope& operator=(const SourceContextScope&) = delete;
+
+private:
+    PlayerContextRef previous_;
+    bool enabled_;
+};
+
+class MessageContextScope {
+public:
+    explicit MessageContextScope(LocalPlayerContext* recipient, LocalPlayerContext* source = nullptr) noexcept;
+    ~MessageContextScope();
+    MessageContextScope(const MessageContextScope&) = delete;
+    MessageContextScope& operator=(const MessageContextScope&) = delete;
+
+private:
+    PlayerContextRef previous_recipient_;
+    SourceContextScope source_scope_;
 };
 
 class HudFocusScope {
 public:
-    explicit HudFocusScope(LocalPlayerContext* ctx) noexcept : scope_(ctx, kSimFlagHudFocus) {}
+    explicit HudFocusScope(LocalPlayerContext* ctx) noexcept : scope_(ctx, kSimFlagHudFocus, 0.0f, ctx != nullptr) {}
     HudFocusScope(const HudFocusScope&) = delete;
     HudFocusScope& operator=(const HudFocusScope&) = delete;
 
@@ -493,13 +606,11 @@ private:
 class HostSimContextScope {
 public:
     HostSimContextScope() noexcept;
-    ~HostSimContextScope();
     HostSimContextScope(const HostSimContextScope&) = delete;
     HostSimContextScope& operator=(const HostSimContextScope&) = delete;
 
 private:
     SimContextScope scope_;
-    LocalPlayerContext* masked_ctx_ = nullptr;
 };
 
 class VirtualCamSimScope {
@@ -523,8 +634,19 @@ void ClearMoveSimContext() noexcept;
 LocalPlayerContext* CurrentMoveSimContext() noexcept;
 bool IsSuppressingSTimeKill() noexcept;
 bool GetCurrentVirtualCamYaw(float& outYawRad) noexcept;
-void SetShellDamageSourceContext(LocalPlayerContext* ctx) noexcept;
 LocalPlayerContext* GetShellDamageSourceContext() noexcept;
+
+class ShellDamageSourceScope {
+public:
+    explicit ShellDamageSourceScope(LocalPlayerContext* ctx) noexcept;
+    ~ShellDamageSourceScope();
+    ShellDamageSourceScope(const ShellDamageSourceScope&) = delete;
+    ShellDamageSourceScope& operator=(const ShellDamageSourceScope&) = delete;
+
+private:
+    PlayerContextRef previous_;
+    SourceContextScope source_scope_;
+};
 
 extern LocalPlayerRegistry g_players;
 extern FocusState g_focus;

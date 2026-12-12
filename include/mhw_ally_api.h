@@ -33,11 +33,12 @@ extern "C" {
 
 #define MHW_ALLY_MAGIC             0x594C4C41U /* 'ALLY' */
 #define MHW_ALLY_API_VERSION       1U
-#define MHW_ALLY_RUNTIME_BUILD     4U          /* v0.4.0 */
+#define MHW_ALLY_RUNTIME_BUILD     5U          /* v0.5.0 (multi-slot symmetric append-only v1) */
 #define MHW_ALLY_DLL_NAME_A        "mhw_ally.dll"
 #define MHW_ALLY_DLL_NAME_W        L"mhw_ally.dll"
 #define MHW_ALLY_EXPORT_NAME       "MhwAlly_GetApi"
 
+#define MHW_ALLY_MAX_LOCAL_SLOTS   4U          /* slot 0 = Host, slots 1..3 = Allies */
 #define MHW_ALLY_MAX_MONSTERS      8U
 #define MHW_ALLY_MAX_CUSTOM_POUCH  64U
 
@@ -65,7 +66,8 @@ typedef enum MhwAllyControlMode {
     kMhwAllyModeStandby   = 0,
     kMhwAllyModeBasicMove = 1,
     kMhwAllyModeMirror    = 2,
-    kMhwAllyModeReplay    = 3
+    kMhwAllyModeReplay    = 3,
+    kMhwAllyModeGamepad   = 4
 } MhwAllyControlMode;
 
 /* ---- Scene Interaction Policy, Kind & Category Bitmask Constants ---- */
@@ -81,6 +83,7 @@ typedef enum MhwAllyControlMode {
 #define MHW_ALLY_INTERACT_KIND_CARVE           3  /* Monster body / severed tail carve */
 #define MHW_ALLY_INTERACT_KIND_CAMP_WINGDRAKE  4  /* Camp transport wingdrake (uGm063 / uGm063_200) */
 #define MHW_ALLY_INTERACT_KIND_WEDGE_BEETLE    5  /* Wedge beetle hook grapple */
+#define MHW_ALLY_INTERACT_KIND_STAGE_GIMMICK   6  /* Stage gimmick / siege / trap interaction */
 
 #define MHW_ALLY_INTERACT_MASK_GATHER          (1U << 0)
 #define MHW_ALLY_INTERACT_MASK_SLINGER         (1U << 1)
@@ -88,7 +91,8 @@ typedef enum MhwAllyControlMode {
 #define MHW_ALLY_INTERACT_MASK_CARVE           (1U << 3)
 #define MHW_ALLY_INTERACT_MASK_CAMP_WINGDRAKE  (1U << 4)
 #define MHW_ALLY_INTERACT_MASK_WEDGE_BEETLE    (1U << 5)
-#define MHW_ALLY_INTERACT_MASK_DEFAULT_SAFE    0x0000003FU
+#define MHW_ALLY_INTERACT_MASK_STAGE_GIMMICK   (1U << 6)
+#define MHW_ALLY_INTERACT_MASK_DEFAULT_SAFE    0x0000007FU
 #define MHW_ALLY_INTERACT_MASK_ALL             0xFFFFFFFFU
 
 /* ---- Meal & Loadout Mode / Flag Constants ---- */
@@ -111,6 +115,7 @@ typedef enum MhwAllyControlMode {
 #define MHW_ALLY_LOADOUT_FLAG_CUSTOM_POUCH     (1U << 3)
 #define MHW_ALLY_LOADOUT_FLAG_MEAL             (1U << 4)
 #define MHW_ALLY_LOADOUT_FLAG_LAYERED_ARMOR    (1U << 5)
+#define MHW_ALLY_LOADOUT_FLAG_LAYERED_SAVE_IDS (1U << 6) /* Interpret layeredArmorIds as cLayeredArmorGroup save IDs */
 
 /* ---- Observation Flag & Sharpness Constants ---- */
 
@@ -184,7 +189,7 @@ typedef struct MhwAllyFrameInput {
     int8_t   reqSpecialAmmo;        /* -1 = unchanged, 0 = unload, 1 = load special ammo */
     uint8_t  interactPolicy;        /* MHW_ALLY_INTERACT_POLICY_* (0 = inherit config) */
     uint8_t  interactTargetKind;    /* MHW_ALLY_INTERACT_KIND_* (when policy == PREFER_KIND) */
-    uint8_t  pad0;
+    uint8_t  reqGestureSubflag;     /* Pose/gesture sub-variant flag (uPlayer+0x13CCC) */
 
     uint32_t interactAllowMask;     /* MHW_ALLY_INTERACT_MASK_* (0xFFFFFFFFU = all/inherit) */
     uint32_t reqItemId;             /* 0 = none */
@@ -260,7 +265,7 @@ typedef struct MhwAllyLoadoutSpec {
 
     /* Armor & Charm fields (indices 0..4 = Head..Legs, 5 = Charm; 0xFFFFFFFFU = naked) */
     uint32_t         armorIds[6];
-    uint32_t         layeredArmorIds[6];
+    uint32_t         layeredArmorIds[6];    /* 3D armor model IDs (or save IDs if LAYERED_SAVE_IDS set; 0xFFFFFFFFU = none) */
     int32_t          armorDecos[6][3];      /* -1 = empty */
     uint32_t         armorLevels[6];
 
@@ -462,6 +467,31 @@ typedef struct MhwAllyApiV1 {
 
     /* Clean Pre-Unload Teardown */
     void     (MHW_ALLY_CALL *Shutdown)(void);
+
+    /* ---- Build 5+ Multi-Slot Extensions (slotId: 1..3 for Allies, 0..3 for Observation/Pouch) ---- */
+    int32_t  (MHW_ALLY_CALL *GetSlotLifecycleState)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *RequestSlotSpawn)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *RequestSlotDespawn)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *RequestSlotTeleportToHost)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *RequestSlotRefillPouch)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *SetSlotControlMode)(uint32_t slotId, int32_t mode);
+    int32_t  (MHW_ALLY_CALL *GetSlotControlMode)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *SetSlotInputCallback)(uint32_t slotId, MhwAllyInputCallbackFn fn, void* userData);
+    bool     (MHW_ALLY_CALL *HasSlotExternalInput)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *GetSlotObservation)(uint32_t slotId, MhwAllyObservation* outObs);
+    bool     (MHW_ALLY_CALL *SetSlotControlProfile)(uint32_t slotId, const MhwAllyControlProfile* profile);
+    bool     (MHW_ALLY_CALL *GetSlotControlProfile)(uint32_t slotId, MhwAllyControlProfile* outProfile);
+    bool     (MHW_ALLY_CALL *SetSlotLoadoutSpec)(uint32_t slotId, const MhwAllyLoadoutSpec* spec);
+    bool     (MHW_ALLY_CALL *GetSlotLoadoutSpec)(uint32_t slotId, MhwAllyLoadoutSpec* outSpec);
+    bool     (MHW_ALLY_CALL *ClearSlotLoadoutSpec)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *ApplySlotMealNow)(uint32_t slotId);
+    uint32_t (MHW_ALLY_CALL *GetSlotPouchItemCount)(uint32_t slotId, uint32_t itemId);
+    int32_t  (MHW_ALLY_CALL *ModifySlotPouchItem)(uint32_t slotId, uint32_t itemId, int32_t delta, uint32_t* outStatus);
+    int32_t  (MHW_ALLY_CALL *CraftSlotByRecipe)(uint32_t slotId, uint32_t recipeIdx, int32_t count);
+    int32_t  (MHW_ALLY_CALL *CraftSlotByResultItem)(uint32_t slotId, uint32_t resultItemId, int32_t count);
+    bool     (MHW_ALLY_CALL *StartSlotReplay)(uint32_t slotId, bool loop, float speed, bool alignStartPos);
+    bool     (MHW_ALLY_CALL *StopSlotReplay)(uint32_t slotId);
+    bool     (MHW_ALLY_CALL *GetSlotRecorderStatus)(uint32_t slotId, MhwAllyRecorderStatus* outStatus);
 } MhwAllyApiV1;
 
 #pragma pack(pop)
@@ -572,7 +602,7 @@ MHW_ALLY_INLINE bool MhwAlly_ValidateApi(const MhwAllyApiV1* api) {
     if (api->abiVersion != MHW_ALLY_API_VERSION) {
         return false;
     }
-    if (api->structSize < (uint32_t)sizeof(MhwAllyApiV1)) {
+    if (api->structSize < (uint32_t)offsetof(MhwAllyApiV1, GetSlotLifecycleState)) {
         return false;
     }
     if (!api->GetLifecycleState ||

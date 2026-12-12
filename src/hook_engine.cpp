@@ -315,7 +315,7 @@ void HookArena::Shutdown() {
 
 bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
                            const std::uint8_t* expected, std::size_t copy_len,
-                           void* detour, void** out_orig) {
+                           void* detour, void** out_orig, std::size_t rel32Offset) {
     auto resetHook = [&]() {
         h.name = name;
         h.site = site;
@@ -335,6 +335,7 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
         Logf("[HOOK] Invalid copy_len=%zu for %s (valid: 14..%zu)", copy_len, name, sizeof(h.orig));
         return false;
     }
+    if (rel32Offset != 0U && rel32Offset + sizeof(std::int32_t) > copy_len) return false;
 
     const auto* code = reinterpret_cast<const std::uint8_t*>(site);
     constexpr int kMaxRaceRetries = 4;
@@ -354,6 +355,18 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
                 return false;
             }
             std::memcpy(tramp, h.orig, copy_len);
+            if (rel32Offset != 0U) {
+                std::int32_t displacement;
+                std::memcpy(&displacement, expected + rel32Offset, sizeof(displacement));
+                const auto relocated = static_cast<std::intptr_t>(site) -
+                    reinterpret_cast<std::intptr_t>(tramp) + displacement;
+                if (relocated < INT32_MIN || relocated > INT32_MAX) {
+                    Logf("[HOOK] Relative operand out of trampoline range for %s", name);
+                    return false;
+                }
+                displacement = static_cast<std::int32_t>(relocated);
+                std::memcpy(tramp + rel32Offset, &displacement, sizeof(displacement));
+            }
             EmitAbsJmp(tramp + copy_len, site + copy_len);
             EmitAbsJmp(relay, reinterpret_cast<std::uintptr_t>(detour));
             FlushInstructionCache(GetCurrentProcess(), tramp, copy_len + 14U);
@@ -635,41 +648,120 @@ bool InstallDirectReplaceHook(InlineHook& h, const char* name, std::uintptr_t si
     return true;
 }
 
-bool InstallRelativeCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
-                             const std::uint8_t* expected, std::size_t verify_len, void* detour) {
-    constexpr std::size_t kCallLen = 5U;
-    if (verify_len != kCallLen || expected[0] != 0xE8 ||
-        std::memcmp(reinterpret_cast<const void*>(site), expected, kCallLen) != 0) {
-        Logf("[HOOK] E8 call mismatch for %s @ 0x%llX", name, static_cast<unsigned long long>(site));
+static bool InstallCallSiteHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                                const std::uint8_t* expected, std::size_t length, void* detour,
+                                void* original, std::uint8_t opcode = 0xE8U) {
+    if (std::memcmp(reinterpret_cast<const void*>(site), expected, length) != 0) {
+        Logf("[HOOK] Call mismatch for %s @ 0x%llX", name, static_cast<unsigned long long>(site));
         return false;
     }
 
     auto* relay = arena.Alloc(14U);
     std::int32_t displacement = 0;
     if (!relay || !TryMakeRel32Jmp(site, reinterpret_cast<std::uintptr_t>(relay), displacement)) {
-        Logf("[HOOK] Could not allocate an E8 relay for %s", name);
+        Logf("[HOOK] Could not allocate a rel32 relay for %s", name);
         return false;
     }
     EmitAbsJmp(relay, reinterpret_cast<std::uintptr_t>(detour));
     FlushInstructionCache(GetCurrentProcess(), relay, 14U);
 
-    std::uint8_t patch[kCallLen] = {0xE8};
+    std::uint8_t patch[sizeof(h.written)];
+    std::memset(patch, 0x90, length);
+    patch[0] = opcode;
     std::memcpy(patch + 1, &displacement, sizeof(displacement));
-    if (WriteExecMemChecked(site, expected, patch, kCallLen) != WriteExecResult::Ok) {
-        Logf("[HOOK] Could not patch the E8 call for %s", name);
+    if (WriteExecMemChecked(site, expected, patch, length) != WriteExecResult::Ok) {
+        Logf("[HOOK] Could not patch the rel32 dispatch for %s", name);
         return false;
     }
     h.name = name;
     h.site = site;
-    h.patch_len = kCallLen;
+    h.patch_len = length;
     h.relay = relay;
-    std::memcpy(h.orig, expected, kCallLen);
-    std::memcpy(h.written, patch, kCallLen);
-    std::memcpy(&displacement, expected + 1, sizeof(displacement));
-    h.trampoline = reinterpret_cast<void*>(site + kCallLen + displacement);
+    std::memcpy(h.orig, expected, length);
+    std::memcpy(h.written, patch, length);
+    h.trampoline = original;
     h.installed = true;
-    Logf("[HOOK] Installed E8 call gate %s @ 0x%llX", name, static_cast<unsigned long long>(site));
+    Logf("[HOOK] Installed rel32 dispatch %s @ 0x%llX", name, static_cast<unsigned long long>(site));
     return true;
+}
+
+bool InstallRelativeCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                             const std::uint8_t* expected, std::size_t verify_len, void* detour) {
+    if (verify_len != 5U || expected[0] != 0xE8) return false;
+    std::int32_t displacement;
+    std::memcpy(&displacement, expected + 1, sizeof(displacement));
+    return InstallCallSiteHook(arena, h, name, site, expected, verify_len, detour,
+                               reinterpret_cast<void*>(site + verify_len + displacement));
+}
+
+bool InstallVirtualCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                            const std::uint8_t* expected, std::size_t verify_len, void* detour) {
+    constexpr std::uint8_t kCall[] = {0x41, 0xFF, 0x90, 0xA0, 0, 0, 0};
+    constexpr std::uint8_t kTailCall[] = {0x41, 0xFF, 0xA0, 0xA0, 0, 0, 0};
+    if (verify_len != sizeof(kCall) || std::memcmp(expected, kCall, sizeof(kCall)) != 0) return false;
+    auto* original = arena.Alloc(sizeof(kTailCall));
+    if (!original) return false;
+    std::memcpy(original, kTailCall, sizeof(kTailCall));
+    FlushInstructionCache(GetCurrentProcess(), original, sizeof(kTailCall));
+    return InstallCallSiteHook(arena, h, name, site, expected, verify_len, detour, original);
+}
+
+bool InstallByteCompareHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                            const std::uint8_t* expected, std::size_t verify_len, void* detour) {
+    if (verify_len != 7U || expected[0] != 0x80U || expected[1] != 0xB8U || expected[6] != 0U) return false;
+    auto* original = arena.Alloc(verify_len + 1U);
+    if (!original) return false;
+    std::memcpy(original, expected, verify_len);
+    original[verify_len] = 0xC3U;
+    FlushInstructionCache(GetCurrentProcess(), original, verify_len + 1U);
+    return InstallCallSiteHook(arena, h, name, site, expected, verify_len, detour, original);
+}
+
+bool InstallInstructionCallHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                                const std::uint8_t* expected, std::size_t verify_len, void* detour) {
+    if (verify_len < 5U || verify_len > sizeof(h.written)) return false;
+    auto* original = arena.Alloc(verify_len + 1U);
+    if (!original) return false;
+    std::memcpy(original, expected, verify_len);
+    original[verify_len] = 0xC3U;
+    FlushInstructionCache(GetCurrentProcess(), original, verify_len + 1U);
+    return InstallCallSiteHook(arena, h, name, site, expected, verify_len, detour, original);
+}
+
+bool InstallPointerLoadHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                            const std::uint8_t* expected, std::size_t verify_len, void* detour) {
+    if (verify_len != 7U || expected[0] != 0x48U || expected[1] != 0x8BU ||
+        (expected[2] != 0x05U && expected[2] != 0x0DU && expected[2] != 0x15U)) return false;
+    // Bypass after unhooking uses the original address even if the arena is out of RIP range.
+    const auto reg = (expected[2] >> 3U) & 7U;
+    std::uint8_t load[] = {0x48, 0xA1, 0, 0, 0, 0, 0, 0, 0, 0, 0xC3, 0, 0, 0};
+    if (reg != 0U) {
+        load[1] = static_cast<std::uint8_t>(0xB8U + reg);
+        load[10] = 0x48U;
+        load[11] = 0x8BU;
+        load[12] = static_cast<std::uint8_t>(reg * 9U);
+        load[13] = 0xC3U;
+    }
+    std::int32_t displacement;
+    std::memcpy(&displacement, expected + 3U, sizeof(displacement));
+    const auto address = site + verify_len + displacement;
+    std::memcpy(load + 2U, &address, sizeof(address));
+    auto* original = arena.Alloc(sizeof(load));
+    if (!original) return false;
+    std::memcpy(original, load, sizeof(load));
+    FlushInstructionCache(GetCurrentProcess(), original, sizeof(load));
+    return InstallCallSiteHook(arena, h, name, site, expected, verify_len, detour, original);
+}
+
+bool InstallDrawDispatchHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
+                             const std::uint8_t* expected, std::size_t verify_len, void* detour) {
+    constexpr std::uint8_t kDispatch[] = {0x49, 0x8B, 0xC8, 0x48, 0xFF, 0x60, 0x60};
+    if (verify_len != sizeof(kDispatch) || std::memcmp(expected, kDispatch, sizeof(kDispatch)) != 0) return false;
+    auto* original = arena.Alloc(sizeof(kDispatch));
+    if (!original) return false;
+    std::memcpy(original, kDispatch, sizeof(kDispatch));
+    FlushInstructionCache(GetCurrentProcess(), original, sizeof(kDispatch));
+    return InstallCallSiteHook(arena, h, name, site, expected, verify_len, detour, original, 0xE9U);
 }
 
 bool RemoveHook(InlineHook& h) {
