@@ -25,33 +25,46 @@ if errorlevel 1 (
 
 if not exist "build" mkdir "build"
 
-ml64.exe /nologo /c /WX /Fo"build\ally_presentation_x64.obj" "src\ally_presentation_x64.asm"
+ml64.exe /nologo /c /WX /Fo"build\ally_presentation_x64.obj" "src\presentation\ally_presentation_x64.asm"
 if errorlevel 1 exit /b 1
 
 echo [BUILD] Compiling mhw_ally.dll ...
-cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /I"include" /I"src" ^
-    "src\dllmain.cpp" ^
-    "src\log.cpp" ^
-    "src\hook_engine.cpp" ^
-    "src\ally_state.cpp" ^
-    "src\player_context.cpp" ^
-    "src\ally_pouch.cpp" ^
-    "src\ally_input.cpp" ^
-    "src\ally_interact.cpp" ^
-    "src\ally_fishing.cpp" ^
-    "src\ally_hud.cpp" ^
-    "src\ally_fade.cpp" ^
-    "src\ally_object_scope.cpp" ^
-    "src\ally_presentation.cpp" ^
-    "src\ally_time.cpp" ^
+cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /I"include" ^
+    "src\core\dllmain.cpp" ^
+    "src\core\log.cpp" ^
+    "src\core\hook_engine.cpp" ^
+    "src\core\ally_state.cpp" ^
+    "src\core\player_context.cpp" ^
+    "src\core\ally_api.cpp" ^
+    "src\core\ally_object_scope.cpp" ^
+    "src\gameplay\ally_pouch.cpp" ^
+    "src\gameplay\ally_input_bank.cpp" ^
+    "src\gameplay\ally_input_providers.cpp" ^
+    "src\gameplay\ally_input_recorder.cpp" ^
+    "src\gameplay\ally_interact_registry.cpp" ^
+    "src\gameplay\ally_interact_world.cpp" ^
+    "src\gameplay\ally_fishing.cpp" ^
+    "src\gameplay\ally_sim.cpp" ^
+    "src\gameplay\ally_raycast.cpp" ^
+    "src\gameplay\ally_observation.cpp" ^
+    "src\gameplay\ally_lifecycle.cpp" ^
+    "src\gameplay\ally_loadout.cpp" ^
+    "src\gameplay\world_delivery.cpp" ^
+    "src\presentation\ally_hud.cpp" ^
+    "src\presentation\ally_fade.cpp" ^
+    "src\presentation\ally_presentation.cpp" ^
+    "src\presentation\ally_time.cpp" ^
+    "src\presentation\overlay_ui.cpp" ^
+    "src\presentation\overlay_ui_panels.cpp" ^
     "build\ally_presentation_x64.obj" ^
-    "src\ally_sim.cpp" ^
-    "src\ally_lifecycle.cpp" ^
-    "src\ally_loadout.cpp" ^
-    "src\game_hooks.cpp" ^
-    "src\world_delivery.cpp" ^
-    "src\overlay_ui.cpp" ^
-    "src\ally_api.cpp" ^
+    "src\hooks\game_hooks.cpp" ^
+    "src\hooks\hooks_player.cpp" ^
+    "src\hooks\hooks_weapons_combat.cpp" ^
+    "src\hooks\hooks_input.cpp" ^
+    "src\hooks\hooks_hud_ui.cpp" ^
+    "src\hooks\hooks_camera_audio.cpp" ^
+    "src\hooks\hooks_render_fade.cpp" ^
+    "src\hooks\hooks_interact_world.cpp" ^
     /Fe:"build\mhw_ally.dll" ^
     /Fo:build\ ^
     /LD ^

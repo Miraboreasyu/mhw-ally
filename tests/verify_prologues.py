@@ -41,8 +41,8 @@ GAME_EXE = os.environ.get(
                  "Steam", "steamapps", "common", "Monster Hunter World", "MonsterHunterWorld.exe"),
 )
 SRC_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "src"))
-ENGINE_H = os.path.join(SRC_DIR, "engine_1523.h")
-GAME_HOOKS_CPP = os.path.join(SRC_DIR, "game_hooks.cpp")
+ENGINE_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "include", "mhw_ally", "engine"))
+HOOKS_DIR = os.path.join(SRC_DIR, "hooks")
 
 # (display_name, rva, expected_bytes, hook_kind)
 # Hook entry points and patched CALL sites.
@@ -2436,8 +2436,27 @@ def extract_function_body(cpp_text: str, signature_regex: str) -> str:
     return ""
 
 
+def extract_all_function_bodies(cpp_text: str, signature_regex: str) -> str:
+    bodies: list[str] = []
+    for m in re.finditer(signature_regex, cpp_text):
+        start = cpp_text.find("{", m.end() - 1)
+        if start < 0:
+            continue
+        depth = 0
+        for idx in range(start, len(cpp_text)):
+            ch = cpp_text[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append(cpp_text[start + 1 : idx])
+                    break
+    return "\n".join(bodies)
+
+
 def parse_hook_installations(hooks_text: str) -> list[dict[str, str]]:
-    body = extract_function_body(hooks_text, r"bool\s+InstallAllHooks\s*\(\s*\)\s*\{")
+    body = extract_all_function_bodies(hooks_text, r"bool\s+Install\w*Hooks\s*\([^)]*\)\s*\{")
     installs: list[dict[str, str]] = []
     call_re = re.compile(
         r"Install(Trampoline|DirectReplace|RelativeCall|VirtualCall|ByteCompare|InstructionCall|PointerLoad|DrawDispatch)Hook\s*\((.*?)\)\s*;",
@@ -2447,7 +2466,7 @@ def parse_hook_installations(hooks_text: str) -> list[dict[str, str]]:
         kind = m.group(1)
         args = m.group(2)
         hk_m = re.search(r"\b(g_hk_\w+)\b", args)
-        rva_m = re.search(r"g_base\s*\+\s*(kRvaHook\w+)\b", args)
+        rva_m = re.search(r"(?:g_base|base)\s*\+\s*(kRvaHook\w+)\b", args)
         pro_m = re.search(r"\b(kPrologue\w+)\s*,\s*sizeof\s*\(\s*(kPrologue\w+)\s*\)", args)
         relocation = re.search(r",\s*(\d+)U\s*$", args)
         installs.append(
@@ -2464,7 +2483,7 @@ def parse_hook_installations(hooks_text: str) -> list[dict[str, str]]:
 
 
 def parse_hook_removals(hooks_text: str) -> list[str]:
-    body = extract_function_body(hooks_text, r"(?:void|bool)\s+RemoveAllHooksInternal\s*\(\s*\)\s*\{")
+    body = extract_all_function_bodies(hooks_text, r"(?:void|bool)\s+Remove\w*Hooks\w*\s*\([^)]*\)\s*\{")
     return re.findall(r"RemoveHook\s*\(\s*(g_hk_\w+)\s*\)", body)
 
 
@@ -3097,10 +3116,20 @@ def verify_m4_native_windows(data: bytes) -> bool:
     return valid
 
 
+def read_dir_sources(root_dir: str, ext: str) -> str:
+    parts: list[str] = []
+    for dirpath, _, filenames in os.walk(root_dir):
+        for fn in sorted(filenames):
+            if fn.endswith(ext):
+                with open(os.path.join(dirpath, fn), "r", encoding="utf-8") as f:
+                    parts.append(f.read())
+    return "\n".join(parts)
+
+
 def main() -> int:
-    for p in (DEFAULT_BIN, ENGINE_H, GAME_HOOKS_CPP):
+    for p in (DEFAULT_BIN, ENGINE_DIR, HOOKS_DIR):
         if not os.path.exists(p):
-            print(f"[FAIL] Required file not found: {p}")
+            print(f"[FAIL] Required path not found: {p}")
             return 2
 
     if not HAS_CAPSTONE:
@@ -3108,10 +3137,8 @@ def main() -> int:
 
     with open(DEFAULT_BIN, "rb") as f:
         data = f.read()
-    with open(ENGINE_H, "r", encoding="utf-8") as f:
-        engine_text = f.read()
-    with open(GAME_HOOKS_CPP, "r", encoding="utf-8") as f:
-        hooks_text = f.read()
+    engine_text = read_dir_sources(ENGINE_DIR, ".h")
+    hooks_text = read_dir_sources(HOOKS_DIR, ".cpp")
 
     ok = True
     text_rva_start = TEXT_VA - IMAGE_BASE
