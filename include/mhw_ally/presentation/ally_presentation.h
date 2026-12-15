@@ -74,6 +74,51 @@ LocalPlayerContext& PresentationView();
 bool IsHiddenPlayerFilter(const void* unit, const LocalPlayerContext& view);
 void RetirePlayerFilterUnits(void* ctrl);
 
+enum class LegacyViewportMode : std::uint8_t {
+    kOff = 0,
+    kPipBottomRight = 1,
+    kPipTopRight = 2,
+    kSplitLeftRight = 3,
+    kSplitTopBottom = 4,
+};
+
+struct LegacyViewportDiagnostics {
+    LegacyViewportMode requested_mode = LegacyViewportMode::kOff;
+    bool applied = false;
+    bool skip_filters = true;
+    std::uint32_t primary_slot = 0U;
+    std::uint32_t secondary_slot = 0U;
+    std::uintptr_t primary_cam = 0U;
+    std::uintptr_t secondary_cam = 0U;
+    std::int32_t screen_rect[4] = {};
+    std::int32_t vp0_rect[4] = {};
+    std::int32_t vp3_rect[4] = {};
+    std::uint8_t vp0_pass = 0U;
+    std::uint8_t vp3_pass = 0U;
+    std::uint32_t observed_pass_mask = 0U;
+    std::uint32_t vp3_draw_frames = 0U;
+};
+
+void SetLegacyViewportMode(LegacyViewportMode mode) noexcept;
+LegacyViewportMode GetLegacyViewportMode() noexcept;
+void SetLegacyViewportTargetSlot(std::uint32_t slotId) noexcept;
+std::uint32_t GetLegacyViewportTargetSlot() noexcept;
+void SetLegacyViewportSkipFilters(bool skip) noexcept;
+bool GetLegacyViewportSkipFilters() noexcept;
+void SetLegacyViewportPipScale(float scale) noexcept;
+float GetLegacyViewportPipScale() noexcept;
+LegacyViewportDiagnostics GetLegacyViewportDiagnostics() noexcept;
+
+bool SyncLegacySecondaryViewport(void* sMhCam, const LocalPlayerContext* primaryView,
+                                 FnSCameraSetActiveCamRaw_t setActiveCamRaw, void* hostCam);
+void FinalizeLegacySecondaryViewportMatrices(void* sMhCam, bool newlyActivated) noexcept;
+void ResetLegacySecondaryViewport(void* sMhCam, FnSCameraSetActiveCamRaw_t setActiveCamRaw,
+                                  void* dyingCam = nullptr);
+void ObserveLegacyViewportDraw(const void* sCam, const void* drawCtx, std::uint32_t passIdx) noexcept;
+const LocalPlayerContext* ResolveDrawContextPlayerView(const void* drawCtx,
+                                                       const LocalPlayerContext* defaultView,
+                                                       bool* outSkipAllFilters) noexcept;
+
 extern "C" void LoadPlayerDofOutput();
 extern "C" void LoadPlayerDofResetStart();
 extern "C" void LoadPlayerDofResetOutput();

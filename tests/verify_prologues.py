@@ -1371,6 +1371,18 @@ PROLOGUES = [
         bytes.fromhex("40 53 48 83 EC 20 48 8B D9 48 81 C1 10 14 00 00"),
         "Trampoline",
     ),
+    (
+        "sMhRender::resolveDisplay",
+        0x22979F0,
+        bytes.fromhex("48 8B C4 55 53 56 57 48 8D 68 A1 48 81 EC B8 00 00 00"),
+        "Trampoline",
+    ),
+    (
+        "cRenderDevice::Present",
+        0x23AA290,
+        bytes.fromhex("48 89 5C 24 18 48 89 7C 24 20 41 56 48 81 EC 80 00 00 00"),
+        "Trampoline",
+    ),
 ]
 
 # Vtable-only methods missing from the static mhw.db functions table.
@@ -2295,6 +2307,23 @@ CALL_TARGETS = [
     ("cEmCombatManager::rearm", 0x1681E50),
     ("cEmCombatManager::boostTimer", 0x1681E80),
     ("sMhNetwork::isOnlineSession", 0x1B02720),
+    ("Render::isDx11", 0x24E9620),
+    ("Render::isDx12", 0x24E9630),
+    ("DrawCtx::beginSubScope", 0x23C3410),
+    ("DrawCtx::endSubScope", 0x23CA730),
+    ("cSurface::alloc", 0x25539F0),
+    ("cDx12SwapChainSurface::ctor", 0x24E6C50),
+    ("uMhGUI::draw", 0x1FB59F0),
+    ("cGUI::draw", 0x2353030),
+    ("cGUIObject::setHide", 0x2343310),
+    ("cSceneViewContext::syncStageVolumetric", 0x255D770),
+    ("cDx11SwapChainSurface::ctor", 0x25527B0),
+    ("cSurface::release", 0x2554F90),
+    ("cRenderTarget::alloc", 0x239BA30),
+    ("cRenderTarget::ctor", 0x239B2B0),
+    ("cSceneViewContext::alloc", 0x255C6B0),
+    ("cSceneViewContext::ctor", 0x255BA70),
+    ("cSceneViewContext::setScale", 0x255D700),
 ]
 
 NON_CODE_RVA_PREFIXES = (
@@ -2967,6 +2996,10 @@ def verify_optional_mhw_db(text_bin_path: str, data: bytes, non_code: dict[str, 
         for name, rva in CALL_TARGETS:
             if rva in M3_PE_ONLY_WINDOWS or rva == 0x1AD5640:
                 continue
+            if rva == 0x1FB59F0:
+                off = (IMAGE_BASE + rva) - TEXT_VA
+                if off >= 1 and data[off - 1] == 0xCC and (rva & 0xF) == 0:
+                    continue
             va = IMAGE_BASE + rva
             row = cur.execute("SELECT 1 FROM functions WHERE addr = ?", (va,)).fetchone()
             if not row:

@@ -1052,7 +1052,7 @@ void ReadPlayerPad(void* ctrl, LocalPlayerContext* owner, FnVoidPtr_t original) 
     original(ctrl);
     if (ctrl != g_pre_move_pad_controller || !owner || owner->UsesNativeHardwareDriver() || !owner->IsActive()) return;
     auto& input = owner->input.last_frame_input;
-    if (IsSlotUsingLiveHostInput(*owner)) {
+    if (IsSlotUsingLiveHostInput(*owner) || input.has_raw_pad) {
         auto& buttons = RefAt<std::uint64_t>(ctrl, kOffPlMasterVPadBits);
         buttons |= input.vpad_bits;
         input.vpad_bits = buttons;
@@ -1124,7 +1124,7 @@ void RunNativeCommandUpdate(void* command) {
         return;
     }
 
-    if (input.is_mirror || IsSlotUsingLiveHostInput(*owner)) {
+    if (input.is_mirror || input.has_raw_pad || IsSlotUsingLiveHostInput(*owner)) {
         update(command);
         return;
     }

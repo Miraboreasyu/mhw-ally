@@ -53,6 +53,7 @@ cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNI
     "src\presentation\ally_hud.cpp" ^
     "src\presentation\ally_fade.cpp" ^
     "src\presentation\ally_presentation.cpp" ^
+    "src\presentation\ally_subdisplay.cpp" ^
     "src\presentation\ally_time.cpp" ^
     "src\presentation\overlay_ui.cpp" ^
     "src\presentation\overlay_ui_panels.cpp" ^
@@ -68,7 +69,7 @@ cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNI
     /Fe:"build\mhw_ally.dll" ^
     /Fo:build\ ^
     /LD ^
-    /link /INCREMENTAL:NO /OPT:REF /OPT:ICF kernel32.lib
+    /link /INCREMENTAL:NO /OPT:REF /OPT:ICF kernel32.lib user32.lib gdi32.lib dxgi.lib d3d12.lib d3d11.lib
 
 if errorlevel 1 (
     echo [ERROR] Build failed!

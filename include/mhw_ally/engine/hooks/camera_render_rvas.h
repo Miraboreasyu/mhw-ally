@@ -182,6 +182,8 @@ constexpr std::uintptr_t kRvaHookUMhCameraMove            = 0x1FA11A0U; // void(
 // Foundation Batch 1 virtual pad reads and native PlMaster side-effect isolation
 constexpr std::uintptr_t kRvaHookSMhCameraMove = 0x1AC42F0U;
 constexpr std::uintptr_t kRvaHookSCameraDraw = 0x228E770U;
+constexpr std::uintptr_t kRvaHookSMhRenderResolveDisplay = 0x22979F0U;
+constexpr std::uintptr_t kRvaHookRenderDevicePresent = 0x23AA290U;
 constexpr std::uintptr_t kRvaHookSMhTelemetryRecord       = 0x2738590U;
 constexpr std::uintptr_t kRvaHookPlMasterPhase2CamAndFilter = 0x11A9AB0U; // void(PlMaster*)
 

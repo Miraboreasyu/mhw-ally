@@ -13,6 +13,7 @@
 #include "mhw_ally/gameplay/ally_loadout.h"
 #include "mhw_ally/gameplay/ally_pouch.h"
 #include "mhw_ally/presentation/ally_presentation.h"
+#include "mhw_ally/presentation/ally_subdisplay.h"
 #include "mhw_ally/presentation/ally_time.h"
 #include "mhw_ally/gameplay/ally_sim.h"
 #include "mhw_ally/engine/memory.h"
@@ -774,7 +775,18 @@ void __fastcall Detour_SMhCameraMove(void* sMhCam) {
     CommitTimeEffectPresentation(*view);
     SubmitHudPresentation(*view);
     SubmitPlayerChat(*view, g_orig_schat_show_message);
-    MoveCameraWithPlayerShakes(sMhCam, g_orig_smhcamera_move);
+    if (IsSubDisplayEnabled()) {
+        const bool newlyActivatedSub = SyncSubDisplayViewport(
+            sMhCam, worldCamera ? nullptr : view, g_orig_scamera_set_active_cam_raw, GetLiveHostCamera());
+        MoveCameraWithPlayerShakes(sMhCam, g_orig_smhcamera_move);
+        FinalizeSubDisplayViewportMatrices(sMhCam, newlyActivatedSub);
+    } else {
+        ResetSubDisplayViewport(sMhCam, g_orig_scamera_set_active_cam_raw);
+        const bool newlyActivatedVp3 = SyncLegacySecondaryViewport(
+            sMhCam, worldCamera ? nullptr : view, g_orig_scamera_set_active_cam_raw, GetLiveHostCamera());
+        MoveCameraWithPlayerShakes(sMhCam, g_orig_smhcamera_move);
+        FinalizeLegacySecondaryViewportMatrices(sMhCam, newlyActivatedVp3);
+    }
 }
 
 bool ShouldBlockCameraTarget(const void* cam) {
@@ -785,7 +797,7 @@ bool ShouldBlockCameraTarget(const void* cam) {
 void __fastcall Detour_SCameraSetActiveCamRaw(void* sCam, std::int32_t vpIdx, void* cam) {
     DetourActiveGuard guard;
     if (RecordPlayerActiveCamera(sCam, vpIdx, cam)) return;
-    if (ShouldBlockCameraTarget(cam)) return;
+    if (vpIdx == 0 && ShouldBlockCameraTarget(cam)) return;
     g_orig_scamera_set_active_cam_raw(sCam, vpIdx, cam);
 }
 

@@ -48,5 +48,6 @@ void ClearTrackedHudUnits() noexcept;
 void BindStatusSideBarOriginals(FnVoidPtr_t loadStartMenu, FnVoidPtr_t refreshEquipWork) noexcept;
 void RunStatusSideBarLoadStartMenu(void* sidebar, FnVoidPtr_t original);
 void RunStatusSideBarRefresh(void* sidebar, FnVoidPtr_t original);
+void SanitizeHudNameHeadEntries(void* gui) noexcept;
 
 } // namespace mhw_ally

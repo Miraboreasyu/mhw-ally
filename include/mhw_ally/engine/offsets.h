@@ -331,14 +331,80 @@ constexpr std::size_t kOffUMhCamInterp                   = 0x1380U;   // cInterp
 constexpr std::size_t kOffUMhCamWorkPitchDeg             = 0x1530U;   // float deg
 constexpr std::size_t kOffUMhCamWorkYawDeg               = 0x1534U;   // float deg
 constexpr std::size_t kOffUMhCamAutoTerrainPitch         = 0x15E8U;   // uint8_t (0=disable auto terrain pitch drift)
-constexpr std::size_t kOffSMhCameraActive                = 0x58U;     // uMhCamera* active camera on sMhCamera
-constexpr std::size_t kOffSMhCameraVp0ActiveFlag         = 0x70U;
+constexpr std::size_t kOffSCameraViewportBase            = 0x50U;     // cViewport[8] array on sCamera
+constexpr std::size_t kSizeSCameraViewport               = 0x1A0U;    // stride per cViewport
+constexpr std::size_t kCountSCameraViewports             = 8U;
+constexpr std::size_t kAllySecondaryViewportIdx          = 3U;        // avoids sMhCamera native slots 0..2
+constexpr std::size_t kOffSMhCameraActive                = 0x58U;     // uMhCamera* active camera (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraVpRenderTarget          = 0x68U;     // offscreen target (+ vp * 0x1A0); null = main backbuffer
+constexpr std::size_t kOffSMhCameraVp0ActiveFlag         = 0x70U;     // uint8_t active flag (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraVpClipFlag              = 0x71U;     // uint8_t clip-plane bit (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraVpPriority              = 0x73U;     // uint8_t priority (+ vp * 0x1A0; default 7 - vp)
+constexpr std::size_t kOffSCameraVpLayoutMode            = 0x74U;     // uint8_t (0=Full,1=Custom,2/3=Top/Bot,4/5=L/R,6..9=Quad)
+constexpr std::size_t kOffSCameraVpPassIdx               = 0x75U;     // uint8_t render pass index (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraVpRectLeft              = 0x78U;     // int32_t left   (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraVpRectTop               = 0x7CU;     // int32_t top    (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraVpRectRight             = 0x80U;     // int32_t right  (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraVpRectBottom            = 0x84U;     // int32_t bottom (+ vp * 0x1A0)
+constexpr std::size_t kOffSCameraScreenLeft              = 0xD50U;    // int32_t main screen left
+constexpr std::size_t kOffSCameraScreenTop               = 0xD54U;    // int32_t main screen top
+constexpr std::size_t kOffSCameraScreenRight             = 0xD58U;    // int32_t main screen right
+constexpr std::size_t kOffSCameraScreenBottom            = 0xD5CU;    // int32_t main screen bottom
+constexpr std::size_t kOffSCameraSubAspectLeft           = 0xD60U;    // int32_t custom aspect rect left (mLayoutMode == 0x0A)
+constexpr std::size_t kOffSCameraSubAspectTop            = 0xD64U;    // int32_t custom aspect rect top
+constexpr std::size_t kOffSCameraSubAspectRight          = 0xD68U;    // int32_t custom aspect rect right
+constexpr std::size_t kOffSCameraSubAspectBottom         = 0xD6CU;    // int32_t custom aspect rect bottom
+constexpr std::uint8_t kVpLayoutModeSubDisplayAspect     = 0x0AU;     // full viewCtx canvas + custom aspect from 0xD60..0xD6C
 constexpr std::size_t kOffSMhCameraInterpCam             = 0x1DB0U;
+constexpr std::size_t kOffSMhCameraVpUnitRefs            = 0x1DE0U;   // cUnitRef[8] camera refs (stride 0x18)
+constexpr std::size_t kSizeCUnitRef                      = 0x18U;
+constexpr std::size_t kOffDrawCtxState154                = 0x154U;    // uint32_t pass/viewport state on cDrawContext
+constexpr std::size_t kOffDrawCtxViewportBits            = 0x158U;    // uint32_t bits [19:16] = active vpIdx in sCamera::draw
+constexpr std::size_t kOffDrawCtxClipMask                = 0x198U;    // uint8_t per-viewport clip bitmask on cDrawContext
 constexpr std::size_t kOffInterpCamActive                = 0x1A0U;
 constexpr std::size_t kOffInterpCamFromRef               = 0x1A8U;
 constexpr std::size_t kOffInterpCamToRef                 = 0x1C0U;
 
+constexpr std::size_t kOffSMhRenderDevice                = 0x78U;     // cRenderDevice*
+constexpr std::size_t kOffSMhRenderAsyncComputeActive    = 0xA2U;     // uint8_t per-frame latched Async Compute flag (0x14229340F)
+constexpr std::size_t kOffSMhRenderDx12AsyncSplitActive  = 0xA4U;     // uint8_t per-frame latched DX12 Async Compute split flag (0x142293428)
+constexpr std::size_t kOffSMhRenderCfgFlagA6             = 0xA6U;     // uint8_t (read by createSceneViewCtx)
+constexpr std::size_t kOffSMhRenderCfgFlagB4             = 0xB4U;     // uint8_t (bit 1 read by createSceneViewCtx)
+constexpr std::size_t kOffSMhRenderCfgFlagBC             = 0xBCU;     // uint8_t (read by createSceneViewCtx)
+constexpr std::size_t kOffSMhRenderPresentRectLeft       = 0x188U;    // int32_t[4] present rect (left, top, right, bottom)
+constexpr std::size_t kOffSMhRenderInternalW             = 0x198U;    // uint32_t internal scene render width
+constexpr std::size_t kOffSMhRenderInternalH             = 0x19CU;    // uint32_t internal scene render height
+constexpr std::size_t kOffSMhRenderViewCtxFlags          = 0x1DCU;    // uint32_t base flags for cSceneViewContext
+constexpr std::size_t kOffSMhRenderViewCtxFloatA         = 0x1F4U;    // float param A for cSceneViewContext
+constexpr std::size_t kOffSMhRenderViewCtxFloatB         = 0x204U;    // float param B for cSceneViewContext
+constexpr std::size_t kOffSMhRenderIsHdrOutput           = 0x21AU;    // uint8_t (1 = HDR resolve shader)
 constexpr std::size_t kOffSMhRenderPassThroughNear       = 0xE940U;
+constexpr std::size_t kOffSMhRenderOutputW               = 0x1F448U;  // uint32_t active display resolve width
+constexpr std::size_t kOffSMhRenderOutputH               = 0x1F44CU;  // uint32_t active display resolve height
+constexpr std::size_t kOffSMhRenderMainViewCtx           = 0x1F450U;  // cSceneViewContext*
+constexpr std::size_t kOffSMhRenderDisplayTargets        = 0x41B90U;  // cRenderTarget*[2] ([0]=main, [1]=sub)
+
+constexpr std::size_t kOffRenderDeviceD3d12Device        = 0x18U;     // ID3D12Device* (DX12)
+constexpr std::size_t kOffRenderDeviceD3d12CmdQueue      = 0x20U;     // ID3D12CommandQueue* (DX12)
+constexpr std::size_t kOffRenderDeviceD3d12Fence         = 0x168U;    // ID3D12Fence* (DX12)
+constexpr std::size_t kOffRenderDeviceD3d12LastSignaledFence = 0x1E0U; // uint64_t last signaled main fence value (DX12)
+constexpr std::size_t kOffRenderDeviceMainHwnd           = 0x1460U;   // HWND main game window
+constexpr std::size_t kOffRenderDeviceDx12SwapChain0     = 0x1470U;   // IDXGISwapChain3* (DX12 slot 0)
+constexpr std::size_t kOffRenderDeviceDx11SwapChain0     = 0x1488U;   // IDXGISwapChain* (DX11 slot 0)
+
+constexpr std::size_t kSizeSceneViewContext              = 0x6E0U;
+constexpr std::size_t kOffSceneViewCtxSubObj648          = 0x648U;    // SubObj648* per-stage tile/volumetric UAV bundle
+constexpr std::size_t kOffSceneViewCtxVolCaps            = 0x650U;    // uint32_t[3] stage volumetric quality caps
+constexpr std::size_t kOffSceneViewCtxVolMode            = 0x65CU;    // int32_t active stage volumetric mode
+constexpr std::size_t kOffSubObj648TileMode              = 0x5CU;     // int32_t active stage tile-divisor mode inside SubObj648
+constexpr std::size_t kOffSceneViewCtxScale              = 0x6B0U;    // float dynamic resolution scale
+constexpr std::size_t kOffSceneViewCtxScaleChanged       = 0x6BCU;    // uint8_t scale dirty flag
+constexpr std::size_t kSizeDx12SwapChainSurface          = 0x68U;
+constexpr std::size_t kOffDx12SwapSurfaceCurBackBufIdx   = 0x2CU;    // uint32_t active slot (0..2; ctor sets 0xFFFFFFFF!)
+constexpr std::size_t kSizeDx11SwapChainSurface          = 0x18U;
+constexpr std::size_t kSizeCRenderTarget                 = 0x78U;
+constexpr std::size_t kOffCRenderTargetLastFrame         = 0x40U;     // int64_t last used frame stamp
+constexpr std::size_t kOffMtRenderObjVftRelease          = 0x28U;     // vft[5] Release() on cRenderTarget & cSceneViewContext
 
 constexpr std::size_t kOffSWwiseBgmPlayerRef             = 0x50U;
 constexpr std::size_t kOffSWwiseBgmAltPlayerRef          = 0x600U;

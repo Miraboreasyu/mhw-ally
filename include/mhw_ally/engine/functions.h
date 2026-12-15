@@ -198,6 +198,10 @@ constexpr std::uintptr_t kRvaFnMtDefaultAllocatorGet     = 0x216F3F0U; // void*(
 constexpr std::uintptr_t kRvaFnCompMgrFind                    = 0x2227D10U; // void*(void* compMgr, const void* dti, std::uint32_t idx) (cComponentManager::find)
 constexpr std::uintptr_t kRvaFnHealthMgrGetMaxHp              = 0x1216920U; // float(void* healthMgr) (cpHealthManager::GetMaxHP)
 constexpr std::uintptr_t kRvaFnHudItemWinRefreshItems         = 0x1E2E620U; // void(void* itemWin) (uGUIHudItemWindow::refreshItems)
+constexpr std::uintptr_t kRvaFnUMhGuiDraw                     = 0x1FB59F0U; // void(void* uMhGui, void* drawCtx) (uMhGUI::draw vft[+0x60])
+constexpr std::uintptr_t kRvaFnCGuiDraw                       = 0x2353030U; // void(void* cGui, void* drawCtx) (cGUI::draw vft[+0x60])
+constexpr std::uintptr_t kRvaFnCGuiObjSetHide                 = 0x2343310U; // void(void* cGuiObj, std::uint8_t hide)
+constexpr std::uintptr_t kRvaFnSceneViewCtxSyncStageVol       = 0x255D770U; // void(void* viewCtx) (cSceneViewContext::syncStageVolumetric)
 constexpr std::uintptr_t kRvaFnHudItemWinRefreshAmmo          = 0x1E2EE10U; // void(void* itemWin) (uGUIHudItemWindow::refreshAmmo)
 constexpr std::uintptr_t kRvaFnHudItemWinRebuildAmmoRows      = 0x1E2CDE0U;
 constexpr std::uintptr_t kRvaFnPlMasterSetBallistaAmmo        = 0x1194740U;
@@ -326,6 +330,21 @@ constexpr std::uintptr_t kRvaFnSendCombatStatePacket      = 0x1B0E2B0U;
 constexpr std::uintptr_t kRvaFnSMhNetworkLocalMember      = 0x1B007F0U;
 constexpr std::uintptr_t kRvaFnCombatMgrResetRemoteAggro  = 0x1681CC0U;
 constexpr std::uintptr_t kRvaFnCombatMgrAddAggro          = 0x1680E40U;
+
+// SubDisplay & Independent SceneViewContext engine functions (verified 15.23)
+constexpr std::uintptr_t kRvaFnIsDx11                     = 0x24E9620U; // bool()
+constexpr std::uintptr_t kRvaFnIsDx12                     = 0x24E9630U; // bool()
+constexpr std::uintptr_t kRvaFnDrawCtxBeginSubScope       = 0x23C3410U; // void(void* drawCtx, u32 id, const char* name)
+constexpr std::uintptr_t kRvaFnDrawCtxEndSubScope         = 0x23CA730U; // void(void* drawCtx)
+constexpr std::uintptr_t kRvaFnSurfaceAlloc               = 0x25539F0U; // void*(size_t size)
+constexpr std::uintptr_t kRvaFnDx12SwapSurfaceCtor        = 0x24E6C50U; // void*(void* mem, const u64 rtvs[3], void* const res[3], u32 fmt)
+constexpr std::uintptr_t kRvaFnDx11SwapSurfaceCtor        = 0x25527B0U; // void*(void* mem, void* d3d11Tex2d)
+constexpr std::uintptr_t kRvaFnSurfaceRelease             = 0x2554F90U; // void(void* surface)
+constexpr std::uintptr_t kRvaFnRenderTargetAlloc          = 0x239BA30U; // void*(size_t size, u32 align)
+constexpr std::uintptr_t kRvaFnRenderTargetCtor           = 0x239B2B0U; // void*(void* mem, void* surface, const u32 sizeWH[2])
+constexpr std::uintptr_t kRvaFnSceneViewCtxAlloc          = 0x255C6B0U; // void*(size_t size, u32 align)
+constexpr std::uintptr_t kRvaFnSceneViewCtxCtor           = 0x255BA70U; // void*(void* mem, const void* desc0x1C)
+constexpr std::uintptr_t kRvaFnSceneViewCtxSetScale       = 0x255D700U; // void(void* viewCtx, float scale)
 
 constexpr std::uintptr_t kRvaRetPlMasterPreMoveReqGesture = 0x11A388DU; // exact ret RVA of call 0x1420449D0 in PlMaster::preMove (auto-sheathe loop)
 
@@ -572,6 +591,23 @@ using FnSMhNetworkIsOnline_t          = std::uint8_t(__fastcall*)(void* sNet, st
 using FnUAiEmCombatState_t            = void(__fastcall*)(void* aiEm, std::int32_t state);
 using FnCombatMgrIdxU8_t              = std::uint8_t(__fastcall*)(void* cm, std::int32_t idx);
 using FnCombatMgrIdxVoid_t            = void(__fastcall*)(void* cm, std::int32_t idx);
+
+using FnRenderBackendPred_t           = std::uint8_t(__fastcall*)();
+using FnDrawCtxBeginSubScope_t        = void(__fastcall*)(void* drawCtx, std::uint32_t id, const char* name);
+using FnDrawCtxEndSubScope_t          = void(__fastcall*)(void* drawCtx);
+using FnSurfaceAlloc_t                = void*(__fastcall*)(std::size_t size);
+using FnDx12SwapSurfaceCtor_t         = void*(__fastcall*)(void* mem, const std::uint64_t* rtvHandles3,
+                                                           void* const* resources3, std::uint32_t fmtOrZero);
+using FnDx11SwapSurfaceCtor_t         = void*(__fastcall*)(void* mem, void* d3d11Tex2d);
+using FnSurfaceRelease_t              = void(__fastcall*)(void* surface);
+using FnRenderTargetAlloc_t           = void*(__fastcall*)(std::size_t size, std::uint32_t align);
+using FnRenderTargetCtor_t            = void*(__fastcall*)(void* mem, void* surface, const std::uint32_t* sizeWH2);
+using FnSceneViewCtxAlloc_t           = void*(__fastcall*)(std::size_t size, std::uint32_t align);
+using FnSceneViewCtxCtor_t            = void*(__fastcall*)(void* mem, const void* desc0x1C);
+using FnSceneViewCtxSetScale_t        = void(__fastcall*)(void* viewCtx, float scale);
+using FnSMhRenderResolveDisplay_t     = void(__fastcall*)(void* sMhRender, void* drawCtx, std::uint32_t displayIdx);
+using FnRenderDevicePresent_t         = std::uint8_t(__fastcall*)(void* device, std::uint32_t syncInterval,
+                                                                  std::uint8_t flags);
 
 
 } // namespace mhw_ally

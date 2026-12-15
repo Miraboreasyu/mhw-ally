@@ -13,6 +13,7 @@
 #include "mhw_ally/gameplay/ally_loadout.h"
 #include "mhw_ally/gameplay/ally_pouch.h"
 #include "mhw_ally/presentation/ally_presentation.h"
+#include "mhw_ally/presentation/ally_subdisplay.h"
 #include "mhw_ally/presentation/ally_time.h"
 #include "mhw_ally/gameplay/ally_sim.h"
 #include "mhw_ally/engine/memory.h"
@@ -87,6 +88,14 @@ constexpr std::uint8_t kPrologueSceneCopyPlayerFields[18] = {0x8B, 0x81, 0xC8, 0
 
 constexpr std::uint8_t kPrologueSCameraDraw[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x41, 0x54, 0x41, 0x55
+};
+
+constexpr std::uint8_t kPrologueSMhRenderResolveDisplay[18] = {
+    0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x57, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0xB8, 0x00, 0x00, 0x00
+};
+
+constexpr std::uint8_t kPrologueRenderDevicePresent[19] = {
+    0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x41, 0x56, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00
 };
 
 constexpr std::uint8_t kPrologueUNewDofFilterDraw[16] = {
@@ -472,6 +481,14 @@ InlineHook g_hk_scamera_draw;
 
 FnSCameraDraw_t g_orig_scamera_draw = nullptr;
 
+InlineHook g_hk_smhrender_resolve_display;
+
+FnSMhRenderResolveDisplay_t g_orig_smhrender_resolve_display = nullptr;
+
+InlineHook g_hk_render_device_present;
+
+FnRenderDevicePresent_t g_orig_render_device_present = nullptr;
+
 InlineHook g_hk_unew_dof_filter_draw;
 
 FnUnitDraw_t g_orig_unew_dof_filter_draw = nullptr;
@@ -576,7 +593,10 @@ void __fastcall Detour_SFadeChannel(void* fade) {
 
 void __fastcall Detour_UImagePlaneFilterDraw(void* imagePlane, void* drawCtx) {
     DetourActiveGuard guard;
-    const auto* view = ShouldForceHostFocus() ? &g_players.Host() : &PresentationView();
+    const auto* defaultView = ShouldForceHostFocus() ? &g_players.Host() : &PresentationView();
+    bool skipAll = false;
+    const auto* view = ResolveDrawContextPlayerView(drawCtx, defaultView, &skipAll);
+    if (skipAll) return;
     if (ShouldDrawPlayerFade(imagePlane, view)) g_orig_uimage_plane_filter_draw(imagePlane, drawCtx);
 }
 
@@ -590,29 +610,47 @@ void __fastcall Detour_PlMasterPhase2CamAndFilter(void* ctrl) {
 
 void __fastcall Detour_SCameraDraw(void* sCam, void* drawCtx, void* viewCtx, std::uint32_t passIdx) {
     DetourActiveGuard guard;
+    ObserveLegacyViewportDraw(sCam, drawCtx, passIdx);
     g_orig_scamera_draw(sCam, drawCtx, viewCtx, passIdx);
 }
 
-bool ShouldSkipLocalPlayerFilterDraw(const void* unit) {
-    const auto& view = ShouldForceHostFocus() ? g_players.Host() : PresentationView();
-    return IsHiddenPlayerFilter(unit, view);
+void __fastcall Detour_SMhRenderResolveDisplay(void* sMhRender, void* drawCtx, std::uint32_t displayIdx) {
+    DetourActiveGuard guard;
+    OnSubDisplayResolve(sMhRender, drawCtx, displayIdx, g_orig_smhrender_resolve_display, g_orig_scamera_draw);
+}
+
+std::uint8_t __fastcall Detour_RenderDevicePresent(void* device, std::uint32_t syncInterval, std::uint8_t flags) {
+    DetourActiveGuard guard;
+    const std::uint8_t ok = g_orig_render_device_present(device, syncInterval, flags);
+    if (ok != 0U) {
+        OnSubDisplayPresent(device, flags);
+    }
+    return ok;
+}
+
+bool ShouldSkipLocalPlayerFilterDraw(const void* unit, const void* drawCtx) {
+    const auto& defaultView = ShouldForceHostFocus() ? g_players.Host() : PresentationView();
+    bool skipAll = false;
+    const auto* view = ResolveDrawContextPlayerView(drawCtx, &defaultView, &skipAll);
+    if (skipAll) return true;
+    return IsHiddenPlayerFilter(unit, view ? *view : defaultView);
 }
 
 void __fastcall Detour_UNewDofFilterDraw(void* fUnit, void* drawCtx) {
     DetourActiveGuard guard;
-    if (ShouldSkipLocalPlayerFilterDraw(fUnit)) return;
+    if (ShouldSkipLocalPlayerFilterDraw(fUnit, drawCtx)) return;
     g_orig_unew_dof_filter_draw(fUnit, drawCtx);
 }
 
 void __fastcall Detour_URadialBlurFilterDraw(void* fUnit, void* drawCtx) {
     DetourActiveGuard guard;
-    if (ShouldSkipLocalPlayerFilterDraw(fUnit)) return;
+    if (ShouldSkipLocalPlayerFilterDraw(fUnit, drawCtx)) return;
     g_orig_uradial_blur_filter_draw(fUnit, drawCtx);
 }
 
 void __fastcall Detour_UDepthColorFilterDraw(void* fUnit, void* drawCtx) {
     DetourActiveGuard guard;
-    if (ShouldSkipLocalPlayerFilterDraw(fUnit)) return;
+    if (ShouldSkipLocalPlayerFilterDraw(fUnit, drawCtx)) return;
     g_orig_udepth_color_filter_draw(fUnit, drawCtx);
 }
 
@@ -691,14 +729,32 @@ extern "C" void __fastcall DrawPlayerFilterUnit(void* unit, void* drawCtx, FnUni
     DetourActiveGuard guard;
     const auto target = reinterpret_cast<std::uintptr_t>(draw) - g_base;
     switch (target) {
+    case kRvaFnUMhGuiDraw:
+    case kRvaFnCGuiDraw: {
+        // All uMhGUI / cGUI units are single-instance and bake 3D->2D coordinates strictly for VP[0]
+        // (0x1418BBB60 hardcodes viewportIdx == 0). Skip compositing VP[0]'s Pass 0x10 2D HUD/nameplates
+        // onto secondary viewport VP[3] (SubDisplay / PiP / Split).
+        if (drawCtx) {
+            const std::uint32_t vpIdx =
+                (CRefAt<std::uint32_t>(drawCtx, kOffDrawCtxViewportBits) >> 16U) & 0xFU;
+            if (vpIdx == kAllySecondaryViewportIdx) {
+                return;
+            }
+        }
+        break;
+    }
     case kRvaHookUNewDofFilterDraw:
     case kRvaHookURadialBlurFilterDraw:
     case kRvaHookUDepthColorFilterDraw:
-        if (ShouldSkipLocalPlayerFilterDraw(unit)) return;
+        if (ShouldSkipLocalPlayerFilterDraw(unit, drawCtx)) return;
         break;
-    case kRvaHookUImagePlaneFilterDraw:
-        if (!ShouldDrawPlayerFade(unit, ShouldForceHostFocus() ? &g_players.Host() : &PresentationView())) return;
+    case kRvaHookUImagePlaneFilterDraw: {
+        const auto* defaultView = ShouldForceHostFocus() ? &g_players.Host() : &PresentationView();
+        bool skipAll = false;
+        const auto* view = ResolveDrawContextPlayerView(drawCtx, defaultView, &skipAll);
+        if (skipAll || !ShouldDrawPlayerFade(unit, view)) return;
         break;
+    }
     default:
         break;
     }
@@ -1151,6 +1207,20 @@ bool InstallRenderFadeHooks(HookArena& arena) {
         reinterpret_cast<void**>(&g_orig_scamera_draw));
 
     ok = ok && InstallTrampolineHook(
+        arena, g_hk_smhrender_resolve_display, "sMhRender::resolveDisplay",
+        g_base + kRvaHookSMhRenderResolveDisplay,
+        kPrologueSMhRenderResolveDisplay, sizeof(kPrologueSMhRenderResolveDisplay),
+        reinterpret_cast<void*>(&Detour_SMhRenderResolveDisplay),
+        reinterpret_cast<void**>(&g_orig_smhrender_resolve_display));
+
+    ok = ok && InstallTrampolineHook(
+        arena, g_hk_render_device_present, "cRenderDevice::Present",
+        g_base + kRvaHookRenderDevicePresent,
+        kPrologueRenderDevicePresent, sizeof(kPrologueRenderDevicePresent),
+        reinterpret_cast<void*>(&Detour_RenderDevicePresent),
+        reinterpret_cast<void**>(&g_orig_render_device_present));
+
+    ok = ok && InstallTrampolineHook(
         arena, g_hk_unew_dof_filter_draw, "uNewDofFilter::draw", g_base + kRvaHookUNewDofFilterDraw,
         kPrologueUNewDofFilterDraw, sizeof(kPrologueUNewDofFilterDraw),
         reinterpret_cast<void*>(&Detour_UNewDofFilterDraw),
@@ -1216,6 +1286,8 @@ bool RemoveRenderFadeHooks() {
     allRestored = RemoveHook(g_hk_udepth_color_filter_draw) && allRestored;
     allRestored = RemoveHook(g_hk_uradial_blur_filter_draw) && allRestored;
     allRestored = RemoveHook(g_hk_unew_dof_filter_draw) && allRestored;
+    allRestored = RemoveHook(g_hk_render_device_present) && allRestored;
+    allRestored = RemoveHook(g_hk_smhrender_resolve_display) && allRestored;
     allRestored = RemoveHook(g_hk_scamera_draw) && allRestored;
     allRestored = RemoveHook(g_hk_plmaster_phase2_cam_and_filter) && allRestored;
     allRestored = RemoveHook(g_hk_smhtelemetry_record) && allRestored;

@@ -179,14 +179,28 @@ void BuildVirtualPadFrame(void* pad, InputBank& bank, const AllyFrameInput& inpu
     void* kb = ReadGlobalPtr(g_base, kRvaGlobalSMhKb);
     const auto previousUi = kb && !bank.lost_physical_focus ? CRefAt<std::uint64_t>(kb, 0x26C8U) : 0U;
     ReleasePhysicalKeyboardMouse(bank);
-    std::uint32_t rawDown = 0;
+    std::uint32_t rawDown = input.has_raw_pad ? input.raw_pad_bits : 0U;
     std::uint64_t specialActions = 0;
+    float lTrigger = input.has_raw_pad ? std::clamp(input.l_trigger, 0.0f, 1.0f) : 0.0f;
+    float rTrigger = input.has_raw_pad ? std::clamp(input.r_trigger, 0.0f, 1.0f) : 0.0f;
     for (std::size_t action = 0; action < 46U; ++action) {
         const auto actionBit = std::uint64_t{1} << action;
         if ((input.vpad_bits & actionBit) == 0) continue;
         const auto binding = CRefAt<std::uint32_t>(pad, 0xE90U + 4U * action);
-        if ((binding & 0xFFFFU) != 0xFFFFU) rawDown |= binding;
-        else specialActions |= actionBit;
+        if ((binding & 0xFFFFU) != 0xFFFFU) {
+            rawDown |= binding;
+        } else {
+            specialActions |= actionBit;
+            switch (binding >> 16U) {
+                case 0U: rawDown |= 0x0400U; lTrigger = 1.0f; break;
+                case 1U: rawDown |= 0x0800U; rTrigger = 1.0f; break;
+                default: break;
+            }
+        }
+    }
+    if (!input.has_raw_pad) {
+        if ((rawDown & 0x0400U) != 0U) lTrigger = 1.0f;
+        if ((rawDown & 0x0800U) != 0U) rTrigger = 1.0f;
     }
     if (input.mash_trigger) rawDown |= 0xF000U;
     if (kb) {
@@ -208,8 +222,7 @@ void BuildVirtualPadFrame(void* pad, InputBank& bank, const AllyFrameInput& inpu
         (bank.mash_phase ? 1.0f : -1.0f) : input.lx;
     const float axes[] = {
         leftX, input.ly, input.rx, input.ry, std::hypot(leftX, input.ly),
-        std::hypot(input.rx, input.ry), (rawDown & 0x400U) != 0U ? 1.0f : 0.0f,
-        (rawDown & 0x800U) != 0U ? 1.0f : 0.0f,
+        std::hypot(input.rx, input.ry), lTrigger, rTrigger,
     };
     std::memcpy(source + 0x18U, axes, sizeof(axes));
     for (std::size_t bit = 0; bit < 32U; ++bit) {

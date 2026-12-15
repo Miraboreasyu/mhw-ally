@@ -2,6 +2,8 @@
 
 #include "mhw_ally/core/ally_state.h"
 #include "mhw_ally/gameplay/ally_interact.h"
+#include "mhw_ally/presentation/ally_presentation.h"
+#include "mhw_ally/presentation/ally_subdisplay.h"
 #include "mhw_overlay_api.h"
 
 #include <algorithm>
@@ -45,6 +47,212 @@ const char* InteractKindName(std::int32_t kind) {
         case MHW_ALLY_INTERACT_KIND_WEDGE_BEETLE:   return "Wedge Beetle";
         case kInteractStageGimmick:                 return "Stage Gimmick";
         default:                                    return "None";
+    }
+}
+
+void DrawSubDisplayPanel(const MhwOverlayUiApi* ui, float uiScale) {
+    if (!ui->CollapsingHeader("Independent SubDisplay Window (2P Second View / Dual-Pass)###sec_subdisplay",
+                              kMhwOvlTreeNodeDefaultOpen)) {
+        return;
+    }
+
+    const SubDisplayDiagnostics diag = GetSubDisplayDiagnostics();
+    int modeIdx = static_cast<int>(diag.requested_mode);
+    static const char* const kSubModes[3] = {
+        "Off (Primary Game Window Only)",
+        "Windowed (1-Monitor Floating / Free Resize)",
+        "Monitor 2 Borderless Fullscreen"
+    };
+    ui->SetNextItemWidth(320.0f * uiScale);
+    if (ui->Combo("Display Mode###subd_mode", &modeIdx, kSubModes, 3)) {
+        SetSubDisplayMode(static_cast<SubDisplayMode>(modeIdx));
+    }
+
+    ui->SameLine(0.0f, 8.0f * uiScale);
+    if (diag.view_active && diag.swapchain_ready) {
+        ui->StatusPill("SUBDISPLAY LIVE",
+                       MHW_OVL_COL32(26, 76, 48, 220),
+                       MHW_OVL_COL32(86, 216, 134, 255),
+                       MHW_OVL_COL32(198, 250, 216, 255));
+    } else if (diag.requested_mode != SubDisplayMode::kOff) {
+        ui->StatusPill("WAITING ALLY CAM",
+                       MHW_OVL_COL32(84, 66, 24, 220),
+                       MHW_OVL_COL32(236, 186, 68, 255),
+                       MHW_OVL_COL32(252, 228, 152, 255));
+    } else {
+        ui->StatusPill("OFF",
+                       MHW_OVL_COL32(48, 52, 62, 220),
+                       MHW_OVL_COL32(130, 140, 158, 255),
+                       MHW_OVL_COL32(215, 222, 232, 255));
+    }
+
+    int targetSlot = static_cast<int>(GetSubDisplayTargetSlot());
+    static const char* const kTargetSlots[4] = {
+        "Auto (First Active Non-Primary)",
+        "Slot 1",
+        "Slot 2",
+        "Slot 3"
+    };
+    ui->SetNextItemWidth(240.0f * uiScale);
+    if (ui->Combo("SubDisplay Camera###subd_slot", &targetSlot, kTargetSlots, 4)) {
+        SetSubDisplayTargetSlot(static_cast<std::uint32_t>(targetSlot));
+    }
+
+    const bool canResizeWindow = (diag.requested_mode != SubDisplayMode::kMonitor2Borderless) ||
+                                 diag.monitor2_fallback_windowed;
+    ui->BeginDisabled(!canResizeWindow);
+    if (ui->SmallButton("960x540###subd_540")) {
+        RequestSubDisplayWindowSize(960U, 540U);
+    }
+    ui->SameLine(0.0f, 6.0f * uiScale);
+    if (ui->SmallButton("1280x720###subd_720")) {
+        RequestSubDisplayWindowSize(1280U, 720U);
+    }
+    ui->SameLine(0.0f, 6.0f * uiScale);
+    if (ui->SmallButton("1600x900###subd_900")) {
+        RequestSubDisplayWindowSize(1600U, 900U);
+    }
+    ui->SameLine(0.0f, 6.0f * uiScale);
+    if (ui->SmallButton("1920x1080###subd_1080")) {
+        RequestSubDisplayWindowSize(1920U, 1080U);
+    }
+    ui->EndDisabled();
+    ui->SameLine(0.0f, 10.0f * uiScale);
+    if (ui->SmallButton("Detect Monitors###subd_mon")) {
+        RefreshSubDisplayMonitors();
+    }
+
+    bool topmost = diag.always_on_top;
+    if (ui->Checkbox("Always on Top (1-Monitor Overlay)###subd_top", &topmost)) {
+        SetSubDisplayAlwaysOnTop(topmost);
+    }
+    ui->SameLine(0.0f, 12.0f * uiScale);
+    bool dedicatedCtx = diag.dedicated_view_ctx;
+    if (ui->Checkbox("Dedicated ViewCtx (No TAA Ghosting)###subd_vctx", &dedicatedCtx)) {
+        SetSubDisplayDedicatedViewCtx(dedicatedCtx);
+    }
+
+    bool skipFilters = diag.skip_filters;
+    if (ui->Checkbox("Skip Post-Filters on SubDisplay (DoF / RadialBlur / Fade)###subd_skipf", &skipFilters)) {
+        SetSubDisplaySkipFilters(skipFilters);
+    }
+
+    if (diag.monitor2_fallback_windowed) {
+        ui->TextColored(MHW_OVL_COL32(252, 204, 102, 255),
+                        "Only 1 monitor detected: auto-fallback to Topmost Windowed so primary screen is not blocked.");
+    }
+
+    char infoBuf[220];
+    std::snprintf(infoBuf, sizeof(infoBuf),
+                  "Monitors=%u  |  Client=%ux%u  Target=%ux%u  Internal=%ux%u (DynScale=%.2f)  |  %s %s (fmt=%u)",
+                  diag.monitor_count,
+                  diag.win_client_w, diag.win_client_h,
+                  diag.target_w, diag.target_h,
+                  diag.internal_w, diag.internal_h,
+                  diag.dyn_res_scale,
+                  diag.is_dx12 ? "DX12" : "DX11",
+                  diag.is_hdr ? "HDR" : "SDR",
+                  diag.dxgi_format);
+    ui->TextDisabled(infoBuf);
+
+    std::snprintf(infoBuf, sizeof(infoBuf),
+                  "Primary=Slot %u  SubView=Slot %u (cam=0x%llX)  |  Resolved=%u  Presented=%u",
+                  diag.primary_slot,
+                  diag.secondary_slot,
+                  static_cast<unsigned long long>(diag.secondary_cam),
+                  diag.resolved_frames,
+                  diag.presented_frames);
+    ui->Text(infoBuf);
+}
+
+void DrawLegacyViewportLabPanel(const MhwOverlayUiApi* ui, float uiScale) {
+    if (!ui->CollapsingHeader("Experimental Same-Buffer Viewport Lab (sCamera::cViewport[8])###sec_legacy_vp",
+                              kMhwOvlTreeNodeNone)) {
+        return;
+    }
+
+    const LegacyViewportDiagnostics diag = GetLegacyViewportDiagnostics();
+    int modeIdx = static_cast<int>(diag.requested_mode);
+    static const char* const kVpModes[5] = {
+        "Off (Single Viewport[0])",
+        "PiP Bottom-Right (VP[0]=Full + VP[3]=Custom)",
+        "PiP Top-Right (VP[0]=Full + VP[3]=Custom)",
+        "Native Split Left / Right (VP[0]=Mode4 + VP[3]=Mode5)",
+        "Native Split Top / Bottom (VP[0]=Mode2 + VP[3]=Mode3)"
+    };
+    ui->SetNextItemWidth(340.0f * uiScale);
+    if (ui->Combo("Viewport Layout###lvp_mode", &modeIdx, kVpModes, 5)) {
+        SetLegacyViewportMode(static_cast<LegacyViewportMode>(modeIdx));
+    }
+
+    ui->SameLine(0.0f, 8.0f * uiScale);
+    if (diag.applied) {
+        ui->StatusPill("VP[3] LIVE",
+                       MHW_OVL_COL32(26, 76, 48, 220),
+                       MHW_OVL_COL32(86, 216, 134, 255),
+                       MHW_OVL_COL32(198, 250, 216, 255));
+    } else if (diag.requested_mode != LegacyViewportMode::kOff) {
+        ui->StatusPill("WAITING ALLY CAM",
+                       MHW_OVL_COL32(84, 66, 24, 220),
+                       MHW_OVL_COL32(236, 186, 68, 255),
+                       MHW_OVL_COL32(252, 228, 152, 255));
+    } else {
+        ui->StatusPill("OFF",
+                       MHW_OVL_COL32(48, 52, 62, 220),
+                       MHW_OVL_COL32(130, 140, 158, 255),
+                       MHW_OVL_COL32(215, 222, 232, 255));
+    }
+
+    int targetSlot = static_cast<int>(GetLegacyViewportTargetSlot());
+    static const char* const kTargetSlots[4] = {
+        "Auto (First Active Non-Primary)",
+        "Slot 1",
+        "Slot 2",
+        "Slot 3"
+    };
+    ui->SetNextItemWidth(240.0f * uiScale);
+    if (ui->Combo("VP[3] Camera Owner###lvp_slot", &targetSlot, kTargetSlots, 4)) {
+        SetLegacyViewportTargetSlot(static_cast<std::uint32_t>(targetSlot));
+    }
+
+    const bool isPip = (diag.requested_mode == LegacyViewportMode::kPipBottomRight ||
+                        diag.requested_mode == LegacyViewportMode::kPipTopRight);
+    if (isPip) {
+        float pipScale = GetLegacyViewportPipScale();
+        ui->SetNextItemWidth(180.0f * uiScale);
+        if (ui->SliderFloat("PiP Size Ratio###lvp_scale", &pipScale, 0.20f, 0.55f, "%.2f")) {
+            SetLegacyViewportPipScale(pipScale);
+        }
+    }
+
+    bool skipFilters = diag.skip_filters;
+    if (ui->Checkbox("Skip Post-Filters on VP[3] (DoF / RadialBlur / Fade)###lvp_skipf", &skipFilters)) {
+        SetLegacyViewportSkipFilters(skipFilters);
+    }
+
+    char infoBuf[192];
+    std::snprintf(infoBuf, sizeof(infoBuf),
+                  "Canvas=[%d,%d..%d,%d]  sCamera::draw PassMask=0x%X  VP[3] Draws=%u",
+                  diag.screen_rect[0], diag.screen_rect[1], diag.screen_rect[2], diag.screen_rect[3],
+                  diag.observed_pass_mask, diag.vp3_draw_frames);
+    ui->TextDisabled(infoBuf);
+
+    if (diag.applied) {
+        std::snprintf(infoBuf, sizeof(infoBuf),
+                      "VP[0] Slot %u (cam=0x%llX) Rect=[%d,%d..%d,%d] Pass=%u",
+                      diag.primary_slot,
+                      static_cast<unsigned long long>(diag.primary_cam),
+                      diag.vp0_rect[0], diag.vp0_rect[1], diag.vp0_rect[2], diag.vp0_rect[3],
+                      static_cast<unsigned>(diag.vp0_pass));
+        ui->Text(infoBuf);
+
+        std::snprintf(infoBuf, sizeof(infoBuf),
+                      "VP[3] Slot %u (cam=0x%llX) Rect=[%d,%d..%d,%d] Pass=%u",
+                      diag.secondary_slot,
+                      static_cast<unsigned long long>(diag.secondary_cam),
+                      diag.vp3_rect[0], diag.vp3_rect[1], diag.vp3_rect[2], diag.vp3_rect[3],
+                      static_cast<unsigned>(diag.vp3_pass));
+        ui->Text(infoBuf);
     }
 }
 

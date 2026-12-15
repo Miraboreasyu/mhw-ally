@@ -33,6 +33,7 @@ constexpr std::uintptr_t kRvaGlobalSLed = 0x51D7340U;
 constexpr std::uintptr_t kRvaGlobalSMhArea           = 0x51C42B8U; // sMhArea*
 constexpr std::uintptr_t kRvaGlobalSMhRender         = 0x51C4368U; // sMhRender* (filter draw list)
 constexpr std::uintptr_t kRvaGlobalSMhCamera         = 0x51C4400U; // sMhCamera* (+0x58 active cam, +0x150 pos, +0x170 target)
+constexpr std::uintptr_t kRvaGlobalRenderCameraEyePos = 0x51C6F20U; // XMFLOAT4 active render camera eye pos written by sCamera::draw
 constexpr std::uintptr_t kRvaGlobalSMhPad            = 0x51C4558U; // sMhPad* (menu block masks +0xE68/+0xE88)
 constexpr std::uintptr_t kRvaGlobalSMhNetwork        = 0x51C46B8U; // sMhNetwork*
 constexpr std::uintptr_t kRvaGlobalCSystemLockFlag   = 0x51C4108U; // uint8_t global cSystem critical-section lock flag

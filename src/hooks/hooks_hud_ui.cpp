@@ -766,6 +766,7 @@ void __fastcall Detour_UMhGuiMove(void* gui) {
     HudFocusScope hudScope(target);
     PrepareHudUnitForFocus(gui, kind, *target);
     g_orig_umhgui_move(gui);
+    SanitizeHudNameHeadEntries(gui);
 }
 
 void __fastcall Detour_UMhGuiMoveAfter(void* gui) {

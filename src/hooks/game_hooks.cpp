@@ -14,6 +14,7 @@
 #include "mhw_ally/gameplay/ally_loadout.h"
 #include "mhw_ally/gameplay/ally_pouch.h"
 #include "mhw_ally/presentation/ally_presentation.h"
+#include "mhw_ally/presentation/ally_subdisplay.h"
 #include "mhw_ally/presentation/ally_time.h"
 #include "mhw_ally/gameplay/ally_sim.h"
 #include "mhw_ally/engine/memory.h"
@@ -198,6 +199,8 @@ bool InstallAllHooks() {
 
 void UninstallAllHooks() {
     g_hooks_ok.store(false, std::memory_order_release);
+    ResetSubDisplayViewport(ReadGlobalPtr(g_base, kRvaGlobalSMhCamera), g_orig_scamera_set_active_cam_raw);
+    ResetLegacySecondaryViewport(ReadGlobalPtr(g_base, kRvaGlobalSMhCamera), g_orig_scamera_set_active_cam_raw);
     RetirePlayerFade(g_players.Host());
     RetirePlayerPresentation(g_players.Host());
     g_players.ForEachAlly([](LocalPlayerContext& owner) {
@@ -206,6 +209,7 @@ void UninstallAllHooks() {
     });
     const bool allRestored = RemoveAllHooksInternal();
     const bool drained = WaitForDetoursToDrain(200U);
+    ShutdownSubDisplay();
     SetOrigRequestItemFn(nullptr);
     SetOrigRequestGestureFn(nullptr);
     if (allRestored && drained && ActiveDetourCount() == 0) {
@@ -272,6 +276,8 @@ void SyncAudioFocusPlayer(void* excludingPl) {
 void SnapViewportToHostCamera() {
     auto* system = ReadGlobalPtr(g_base, kRvaGlobalSMhCamera);
     if (!system) return;
+    ResetSubDisplayViewport(system, g_orig_scamera_set_active_cam_raw);
+    ResetLegacySecondaryViewport(system, g_orig_scamera_set_active_cam_raw);
     if (auto* hostCamera = GetLiveHostCamera()) {
         auto* interp = CRefAt<std::uint8_t*>(system, kOffSMhCameraInterpCam);
         if (IsUnitLive(interp)) StopCameraInterpolation(interp, true, true);
@@ -330,6 +336,8 @@ void ReleaseGlobalCameraRefs(void* dyingCam) {
     if (!dyingCam) return;
     void* sCam = ReadGlobalPtr(g_base, kRvaGlobalSMhCamera);
     if (!sCam) return;
+    ResetSubDisplayViewport(sCam, g_orig_scamera_set_active_cam_raw, dyingCam);
+    ResetLegacySecondaryViewport(sCam, g_orig_scamera_set_active_cam_raw, dyingCam);
     auto* interp = static_cast<std::uint8_t*>(CRefAt<void*>(sCam, kOffSMhCameraInterpCam));
     bool detachedInterp = false;
     if (interp && IsUnitLive(interp)) {

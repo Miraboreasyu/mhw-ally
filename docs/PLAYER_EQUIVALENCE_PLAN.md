@@ -1,115 +1,121 @@
-# `mhw_ally` Player-Equivalence Design & Roadmap (MHW:I 15.23, v0.4.1)
+# `mhw_ally` Architecture & Player-Equivalence Reference (MHW:I 15.23, v0.8.3+)
 
 ## 1. Core Goal & Architectural Invariants
 
-The objective of `mhw_ally` is to spawn and drive full player-equivalent `uPlayer` + `cHumanControllerPlMaster` entities in Monster Hunter: World Iceborne 15.23 (Steam Build 421810 / 15539686) that execute **any** input stream faithfully — live host mirroring, scripted movement, FPS-agnostic `.mha` recordings, or external autonomous AI / TAS policies via the Pure-C11 ABI v1 — with parity across melee/ranged combat, armor skills, canteen meals, custom loadouts, statuses, mantles, mounting, item/ammo consumption, crafting, scene interactions, and stage transitions.
+`mhw_ally.dll` provides a symmetric multi-local-player runtime for **Monster Hunter: World Iceborne 15.23** (Steam Build `421810` / `15539686`, `ImageBase = 0x140000000`). Up to 3 additional `uPlayer` + `cHumanControllerPlMaster` entities (`Slots 1..3`) run alongside Host (`Slot 0`) on the engine's native simulation, camera, audio, HUD, and interaction pipelines, driven by:
+- Live 1P Takeover (`LiveHostInput`),
+- Direct XInput Gamepads (`kModeGamepad`, 2P+ via dynamic `xinput1_4.dll` / `xinput9_1_0.dll`),
+- Live Host Mirroring (`kModeMirror`),
+- Scripted Basic Movement (`kModeBasicMove`),
+- Per-slot FPS-agnostic `.mha` v2 Replay (`kModeReplay`), or
+- External AI / TAS plugins via the Pure-C11 ABI v1 (`include/mhw_ally_api.h`, Build 5).
 
 Non-negotiable invariants:
-1. **Zero host (`uPlayer[0]`) input latency**: Never hook `sMhPad` (`0x1451C4558`), `sMhKeyboard` (`0x1451C53B0` / `0x1451C53F0`), or host's `PlMaster` vtable.
-2. **Zero host singleton pollution**: Ally actions must never mutate or corrupt host's `sUserData` pouches/options/loadouts, `sMhGUI` HUD/prompts/toasts, `sMhCamera`, `sChat`, `sQuest` counters, `sTime` global effects, `sMhNetwork` online broadcasts, or controller rumble.
-3. **Strict acyclic module layering**: High cohesion and low coupling across clean domain boundaries, compiled cleanly under native MSVC `/std:c++17 /W4 /WX` (and pure C11 `/TC /std:c11 /W4 /WX` for `include/mhw_ally_api.h`).
+1. **Zero Host singleton corruption**: Non-host slots never write to Host's persistent `sUserData` save/pouch/loadouts, `sQuest` counters, `sChat` broadcasts, or `sMhNetwork` online packets (all outgoing packets in non-authority contexts are isolated at `sMhNetwork::dispatchPacket` `0x1B0DF00U` and per-path guards).
+2. **Symmetric player equivalence**: Weapons, skills, hitstop, shells/closures, mantles, camera, Wwise 3D audio, DoF/screen filters, fades, time effects, HUD, fishing, and `sActBtn` world interactions execute through native engine code under explicit execution/object scopes rather than ad-hoc C++ reimplementations.
+3. **Clean teardown & static verifiability**: Every hook prologue/call-site, engine call target, and data RVA is verified offline against unpacked 15.23 `.text` + `mhw.db` via `tests/verify_prologues.py`; all C++17 TUs compile with `/W4 /WX` and `include/mhw_ally_api.h` compiles cleanly under pure C11 (`/TC /std:c11 /W4 /WX`).
 
 ---
 
-## 2. Engine Isolation Architecture (v0.4.1 — 80 Hooks)
+## 2. Core Data Model & Execution Scopes (`core/`)
 
-### 2.1 Context + Sink Isolation Model (v0.3.2 Base + v0.4.0 Extensions)
-- **Context gate (`0x141B42DA0` `sPlayer::isMainPlayer`)**: Runs inside TLS `AllyExecContextScope`; allows local simulation for Ally while blocking **127** `kAllyDenyIsMainRetRvas` (camera, HUD, fade, rumble, tutorials, chat, quest counters) and whitelisting **17** `kAllyExternalAllowIsMainRetRvas` for callbacks executing outside `AllyExecContextScope`.
-- **Controller gate (`0x1419A5610` `uPlayer::getHmControllerIfMainPlayer`)**: Blocks **180** `kAllyNullHmCtrlRetRvas` where camera/GUI/global controllers would dereference unattached Ally camera members or mutate Host UI.
-- **Global sink guards**: Intercepts `sMhPad` input masks (`0x1B16F80U`) & rumble (`0x1B16EE0U`), `sMhGUI` notifications/popups/toasts, screen blur, `sChat` shouts/messages, `sQuest` stats, save tutorials, online network sends, and `sPlayer::setAreaSlot` whenever executing in Ally context; Gesture (`0x1932C80U`) and Pose (`0x1932FF0U`) evaluation hooks isolate Ally from Host `sMhPad+0xE68/+0xE88` menu/overlay blocks.
-- **Hardened lifecycle & teardown**: `ScopedSuspendOtherThreads` RIP-checked code patching, `DetourActiveGuard` drain before arena release, Loader-Lock-safe `DllMain`, exported `MhwAlly_Shutdown()` (draining external C11 callbacks before hook teardown), and 8-slot `pending_dtors`.
+### 2.1 `LocalPlayerContext[4]` & State Banks (`include/mhw_ally/core/player_banks.h`, `player_context.h`)
+`LocalPlayerRegistry g_players` manages 4 fixed slots (`kHostSlotId = 0`, `Slots 1..3` = Allies), each owning:
+- **`PlayerIdentityState`**: `slot_id`, `is_host`, `synthetic_steam_id` (`kAllyFakeSteamId + slot - 1`), `member_idx`, lifecycle state (`Idle` / `LoadingTickets` / `WaitingInit` / `Active`), `generation`, engine handles (`player`, `ctrl`, `cam`, `dummy_parent`, `orig_vft`), `pending_dtors[8]`, and cross-thread action requests.
+- **`PlayerCapabilities`**: Capability flags (`persistent_save_write`, `uses_isolated_save`, `network_authority`, `world_authority`, `world_service_interact`, `resident_in_native_singletons`, `runtime_ticket_spawned`) separating authority decisions from raw slot index checks.
+- **`PlayerInputState` & `InputBank`**: Driver kind (`HostNative`, `Standby`, `BasicMove`, `Mirror`, `Replay`, `HumanGamepad`, `ExternalC11`, `LiveHostInput`), XInput `gamepad_index`, per-slot `PlayerReplayState` (independent playback cursor, speed, loop, and FIFO one-shot queues), and full isolated input snapshot bank (`pad`, `keyboard`, `mouse`, `gui` slices).
+- **`PlayerTransientBank` & `QuestStatBank`**: Per-player controller latches/sequences/timers/mount stamina and isolated `0x17088..0x17138` quest stat records.
+- **`PlayerInventoryState`**: Per-slot `WorkingSave` (`SRWLOCK`-synchronized isolated save image), `AllyVirtualPouch`, `MhwAllyControlProfile`, and `MhwAllyLoadoutSpec`.
+- **`PlayerCameraState` & `PlayerCamColClone`**: Off-screen `uMhCamera` virtual yaw/pitch/aim state plus 4-node deep-cloned camera occlusion collision geometry (`cCollNode`/`rCollGeom`/`cCollGeom`) preventing background allies from triggering occlusion dithering on the viewed camera.
+- **`PlayerInteractState`**: Per-slot `LocalPickData` loot/carve table (`NativePickData` `0xF0` B) and salted loot PRNG state.
+- **`PlayerPolicyState`, `PlayerHudSnapshot`, `PlayerObservationState`, `PlayerTelemetry`**: Mode/combat/interaction policy flags, per-slot HUD cursors, `SRWLOCK` double-buffered `MhwAllyObservation`, and atomic diagnostics.
 
-### 2.2 Stage 1 & Stage 2 Foundation (v0.2.6 – v0.3.2)
-- `PlSlave` 4-callback UAF cleanup (`0x140269E00`), `ctrl+0xC68` transition filter (`0x141196260`), pure-local `ResetAllyStateSafe`, Fatalis Legend 4pc (`0xDEU`) 200/200 stats, camera-free `specialFlag(0x11B)`, Elemental Mantles (`0x121881EU`), Assassin's Hood (`0x13`), bidirectional Wide-Range / Powder fan-out (`0x14119F9D0`), mount stamina, Bowgun Evade Reload, auto-sheathe, and OOB recovery.
-- Per-unit `AllyVirtualPouch` hooking `getPouchCountInner` (`0x141896EC0`), `modifyItemPouch` (`0x1418951E0`, vanilla remainder/maxStack/infinite/`outStatus` semantics), consumables (`0x141F7BEE0`), `uWp11::move` (`0x142144210`), `uWp11::lateMove` (`0x142144EC0`), and `uWpBowgun::move` (`0x14214DFA0`).
-- Peripheral-isolated `cPlayerCommandController::update` (`0x85` / `0x8E` / `0x91` / R-stick), sustained `mVPad`-driven mash-out/gacha, and pure-local non-mirror `ToggleAim` / `ToggleSprint`.
-
----
-
-## 3. v0.4.0 Independent AI / Replay / ABI Capabilities (P0 + P1 + P2.1)
-
-### 3.1 P0.1 — Independent Crafting (`rItemMake` + `AllyVirtualPouch`, 0 new hooks)
-- Queries `rItemMake` (`kRvaGlobalRItemMake = 0x5012008U`, `kRvaFnItemMakeGetEntry = 0x18973E0U`, `kRvaFnItemMakeGetCount = 0x1897400U`; `cItemMake` `+0x0C` `ing1`, `+0x10` `ing2`, `+0x14` `resultId`, `+0x20` `qtyPerCraft`).
-- `AllyVirtualPouch::CraftByRecipe(recipeIdx, count)` and `CraftByResultItem(resultItemId, count)` execute under `lock_` with exact vanilla rules (`0x141898220`): skip deduction on infinite ingredients (`0x1897FE0U`), require `>= 2` when `ing1 == ing2`, clamp output to `ItemGetMaxStack` (`0x18974D0U`, fallback `99`), support `count < 0` = Craft All, and touch zero Host `sUserData` / `sMhGUI` / `sChat`.
-
-### 3.2 P0.2 — Real Engine 3D Aim Raycast & Hurtbox Convergence (`uPlayer + 0x12700`, 0 new hooks)
-- Runs `UpdateAllySlingerAimFlags` prior to `SynthesizeAllyAimFromInput` (eliminating 1-frame aim-flag lag) and drives `uPlayer`'s embedded camera-free aim raycaster (`+0x12700`, callback count `0` on Ally) via `kRvaFnAimRaySetPrimary` (`0x1320760U`), `kRvaFnAimRaySetSecondary` (`0x1320780U`), `kRvaFnAimRaySetTargetHint` (`0x13207A0U`), and `kRvaFnAimRayUpdate` (`0x1320960U`, `float dt`) against `sCollision::Instance` (`0x51C4C50U`) and `sMhUnit` list `0x22`.
-- Performs enemy/gimmick hurtbox ray intersection against `UnitGroup 0x22` (`kRvaFnSMhUnitGetGroup = 0x221A960U` / `cpObjCollision`, covering large monsters and Training Area `em062` wagon) even when Slinger Aim Assist is off; clamps `0x7D30/0x7D40` to the surface hit, assigns `0x7DF0` and `kOffUPlayerClawTargetUnit` (`0x13600`, `0x13618 = 1`) via refcounted `cUnitRef` (`0x2229230U` / `0x2229160U`), and keeps `0x7D70..0x7DA0` synced cleanly so `kRvaFnUPlayerGetAimTargetPos` (`0x1F62510U`) supplies accurate 3D Clutch Claw targets.
-
-### 3.3 P0.3 — Non-Mirror Bowgun Ammo & Bow Coating Parity (0 new hooks)
-- **Bowgun (`uWp12` / `uWp13`)**: Pre-move non-mirror resolution writes both `+0x27DC` (`mSelectedAmmoItemId`) and `+0x27C8` (`mCurrentAmmoIdx`, while `+0x2350 == 0`) without touching latched `+0x27D0`/`+0x27D4`, eliminating 1-frame fire/reload lag. Supports `req_special_ammo` (`-1/0/1`) via `kRvaFnBowgunSetSpecialAmmo` (`0x214EC40U`) + `kRvaFnBowgunHasSpecialAmmo` (`0x214B8F0U`).
-- **Bow (`uWp11`)**: Distinguishes active applied coating index (`+0x23C8`, `-1` or `0..5`) from selected cursor coating item ID (`+0x23CC`, resolved via `kRvaFnBowCoatingIdxToItemId` `0x1980190U` and gated by `kRvaFnBowIsCoatingAllowed` `0x21441D0U`), supporting authentic Y/Triangle coating equip animations as well as optional `req_coating_direct_equip`.
-
-### 3.4 P0.4 — Independent Combat Aggro (`msg 0x16`, +1 online-hygiene hook)
-- `Detour_UPlayerOnMessage` gates Host `msg 0x16` mirroring strictly on `IsEffectiveMirrorMode()`.
-- In non-mirror modes (`g_cfg.enable_independent_aggro`), `SyncAllyIndependentCombatState` scans live large monsters in `sEnemy + 0x38` (`uEnemy::mCombatManager` at `+0x12298`, `mTargetList[0..7]` at `+0x10` stride `0x58`, `mDetectThreshold` at `+0x2D0`, `mInCombat` at `+0x349`), synthesizes 32-byte `msg 0x16` (`vft = 0x3408658U`) for engage (`state = 1`) and disengage (`state = 4`), and dispatches directly into `ally` under `AllyExecContextScope(true)`.
-- **Hook `kRvaHookUAiEmSetTargetCombatState` (`0x1BB4B60U`, 15B prologue)** suppresses forged `cPacketEmStateMessage` online broadcasts (`0x141BB4870`) for the local fake Ally.
-
-### 3.5 P0.5 — Safe Scene Interactions, Farcaster & Explicit Interact Policy (+2 hooks)
-| Interaction Category | Status | Hooks | Isolation Mechanism |
-|---|---|---|---|
-| Gathering / Slinger (`uGm000`) | **SAFE** | Existing | `265 cm` XZ / `200 cm` Y pickup cutoff (matching `200 cm + 50 cm` collision spheres), independent `gm+0x8E8` finite-quota respawn (`st504` 1.0s & field nodes), `ResetAllyInteractQuotas()`, `cPopPickData` ring snapshot, private xorshift64* PRNG |
-| Monster / Tail Carve (`uEnemy` / `uEmDetachParts`) | **SAFE** | Existing | Per-ally carve quotas + `sActBtn::unregister` ABA eviction |
-| Field Wingdrake (`uEnemy`, strict IDs) | **SAFE** | Existing | `uEnemy::lifeRideRequest` (`0x1CC6980U`) local attach without online packet |
-| Camp Transport Wingdrake (`uGm063` / `uGm063_200`, `8D8=0xA8`) | **SAFE** | **+1** (`0x0EF6FB0U`) | Direct `ActBtnMsg3` Slot-2 dispatch (`0x179F870U`), per-ally `gm+0xD10` swap in `cYokuryuWarp::onEnter`, +16 Yokuryu deny RVAs (incl. `0x17A692CU` fade bypass) + 2 nullHmCtrl RVAs |
-| Wedge Beetle (`uGimmick`, `8D8=0x24`) | **SAFE** | **0** (+1 deny RVA) | Direct `ActBtnMsg3` Slot-2 dispatch synced with P0.2 aim target `0x7DF0` (or L2 aim-cone fallback) + `0x19395F4U` HUD deny |
-| Farcaster / EZ Farcaster (`0x40` / `0xC8`) | **SAFE** | **+1** (`0x17A8040U`) | `cActUseItemModoridama::onUpdate` detour bypasses Host screen-fade polling, resolves camp via `sCampList` (`0x500DF10U`) / `0x1D18820U` / `0x1AC0AF0U`, sends local `msg 0x48` (`0x30BBCF8U`) |
-| Ballista / Roaming Ballista (`uGmBattery`) | **EXCLUDED** | N/A | Unconditionally overwrites Host reticle, single-slot turret lock, requires cam `0x48` & `sMhGUI` ammo |
-| Cannons / Dragonrazer (`uGm066` / `067`) | **EXCLUDED** | N/A | Single-slot occupancy, irreversible shared ammo consumption, broadcasts `cPacketGmBase` |
-| Big Stage Levers / Dragonator / Arena Gates (`uGmPlLever` / `uGm058` / `uGm064` / `uGm006`) | **EXCLUDED** | N/A | Requires cam `0x54`, consumes shared quest cooldown/one-shot weapons, broadcasts `cPacketGmBase` |
-
-- **Explicit Interact Policy**: Controlled persistently via `g_cfg.enable_scene_interact` + 6-bit `g_cfg.interact_allow_mask` (`0x3FU` default safe) and per-frame via `AllyFrameInput` / `MhwAllyFrameInput` (`interactPolicy`: `Default`, `SuppressAll`, `AllowMask`, `PreferKind`; `interactTargetKind`; `interactAllowMask`).
-
-### 3.6 P1.1 — Control Profile Save Isolation (+1 hook)
-- Allocates sparse shadow `cUserData` (`VirtualAlloc` reserve `0x26CC00`, commit ONLY the 4 KB page at `+0x140000`; freed on teardown).
-- **Hook `kRvaHookSUserDataGetSave` (`0x1B8DBB0U`, 14B prologue)** returns the shadow buffer ONLY when `IsInAllyExecContext() && !IsEffectiveMirrorMode() && IsAllyControlProfileOverrideEnabled()` and `callerRva` matches the 7-entry verified allowlist `kAllyCtrlSaveRetRvas` (`0x118E023U`, `0x1230BFCU`, `0x12311ECU`, `0x1231C83U`, `0x1742CB7U`, `0x1788F5AU`, `0x17C1328U`). Direct C++ sites (`ally_sim.cpp`) read `MhwAllyControlProfile` directly.
-
-### 3.7 P1.2 & P1.3 — Virtual Camera Basis, Gesture/Pose Isolation & `.mha` v2 Recorder / Replayer (+3 hooks)
-- **Hook `kRvaHookCmdCtrlCalcStickDir` (`0x122EF00U`, 19B prologue)** projects `(lx, ly)` onto `tl_virtual_cam_yaw` when Ally has `cam_rel == 1 && has_virtual_cam`, quantizing via `0x2178220U` / `0x19A0410U` / `0x19A0450U` into `cmdCtrl+0x8F0/0x920/0x924` without reading Host `sMhCamera` while preserving raw stick inputs for Type-2 / dash hysteresis.
-- **Hooks `kRvaHookActGestureOnEval` (`0x1932C80U`, 17B prologue) & `kRvaHookActPoseOnEval` (`0x1932FF0U`, 17B prologue)** execute pure-local Ally gesture/pose transition checks without reading Host `sMhPad+0xE68/+0xE88`, preventing Host menus or overlay focus from blocking Ally emotes.
-- **`.mha` v2 Recorder & `RecordedInputProvider` (`kModeReplay = 3`, v1 load compatible)**: Captures Host input, real `sMhCamera` (`0x51C4400U`) yaw/pitch, OTS camera-ray origin offset (`mainPl+0x13620 - mainPl->mPos`), true world aim target (`0x1F62510U`), and latched item/gesture (`subFlag` preserved)/craft events (flushing pending tail one-shots on `StopInputRecording`); defaults `alignStartPos = true`, clears Ally's stale gesture/item/button/command/charge latches and interact quotas at replay start (`ConsumeReplayStartResetRequest`), and replays FPS-agnostically (`t += dt * speed`) with shortest-arc yaw/pitch interpolation, crisp release-preserving sub-frame tap handling, FIFO one-shot draining, and clean post-tape one-shot drain.
-
-### 3.8 P1.4 — Observation Snapshot & Stable Pure-C11 ABI v1 (`include/mhw_ally_api.h`, 0 new hooks)
-- Main-thread SEH-guarded snapshot capture publishes double-buffered `MhwAllyObservation` (`SRWLOCK`) covering Ally (`hp/maxHp`, `stamina`, transform, action + layer-0 motion `mFrame`/`mFrameMax` via `0x22361B0U`, weapon + sharpness via `0x2117380U`/`0x2117110U`, equipped/active mantles & cooldowns via `0x118F7F0U`, slinger, bowgun mag/reserve/special, bow coating/charge, combat target count) and up to 8 nearest Monsters (`sEnemy+0x38`, `uEnemy+0x7670` `cHealth`, `em+0x1BD08`/`0x1BE44..5C` enraged/remaining, `cEmAction+0x68` downed/staggered/flying/captured, `0x1680200U` mount, `0x1CB9250U` 25-bit condition mask).
-- `src/ally_api.{h,cpp}` exports `MhwAlly_GetApi(uint32_t abiVersion)` returning `const MhwAllyApiV1*` with strict acyclic `SRWLOCK` callback draining (`g_c11_reg_lock -> g_ext_provider_lock -> g_c11_cb_lock`).
-
-### 3.9 P2.1 — Synchronous Skill Rebuild, Canteen Meal Buffs & Independent Loadout Builder (0 new hooks)
-- **Synchronous `cpPlSkillController` Rebuild**: `UpgradeAllyToPlMaster` constructs the 9-slot `0x2F4`-byte skill equip buffer via `kRvaFnSkillEquipSlotCtor` (`0x13A0120U`), populates it via `kRvaFnUPlayerBuildSkillEquip` (`0x19A7450U`), invokes `kRvaFnPlSkillCtrlRebuild` (`0x12F82B0U`) on `ally + kOffUPlayerSkillCtrl` (`0x126D8U`), and raises `pl+0x1261C|=4; pl+0x12630|=4; pl+0x1262C|=3; pl+0x12640|=3;` **before** `ApplyAllyMealBuffs` / `InitAllyFatalisStats` so Focus, Fatalis 4pc, and all armor/decoration skills take effect on frame 0.
-- **Canteen Meal (`cPlKitchenEffect`, `sPlayer::cPlayerInfo + 0x3A0`)**: Resets base max HP/Stamina to `100.0f` before `kRvaFnSPlayerApplyKitchenEffect` (`0x1B45350U`) to prevent additive stacking, preserves `vft` at `+0x3A0`, sets Felyne Moxie (`kOffStatusMgrMoxieActive = 0x7C6U`) directly without touching quest singleton `DAT_14500CE00`, and runs `InitAllyFatalisStats` afterward so Fatalis 4pc promotes cleanly to `200/200`. Supports `InheritHost`, `Custom`, and `None` on spawn, live update, and auto-revive.
-- **Independent Loadout Builder (`nPl::cPlayerCreateInfo`, `0x270` B)**: Builds stack-local `cPlayerCreateInfo` from `CloneHost`, read-only Host Equipment Loadout (`HostMySet`, `save + 0x10CBE8` + `save + 0x41068`), or `CustomFields` overlays (weapon, decos, bowgun/kinsect mods, augments, Safi awakenings via `0x0B1BF70U`, armor, layered, mantles) + optional custom virtual pouch (`LoadCustomItems`, up to 64 entries), passing it cleanly to `sPlayer::submitTickets` with zero Host save mutation.
+### 2.2 `FocusState`, `SimContext` Stack & `ObjectScope`
+- **`FocusState g_focus`**: Decouples `view_focus_slot` (camera, 3D audio, HUD, post-filters, fade, damage numbers) from `control_focus_slot` (1P hardware input, radial/item requests, rumble). Automatically falls back to Host on despawn, cutscenes (`demoState >= 2`), quest exit (`msg 0x47` / `IsQuestExiting`), or shutdown.
+- **Thread-Local Context Scopes**: `SimContextScope`, `SourceContextScope`, `MessageContextScope`, `HudFocusScope`, `HostSimContextScope`, `VirtualCamSimScope`, `STimeSuppressScope`, and `ShellDamageSourceScope` maintain generation-checked `PlayerContextRef` frames across nested engine calls.
+- **Object Ownership Boundaries (`ally_object_scope.{h,cpp}`)**: Resolves live/initializing actor ownership for weapons, shells (`uShell` + `cpObjCollision`), deferred arrow/slinger serial closures (via tokenized closure padding slots), and hit/collision recipients (`ObjectBoundary::Object`, `WeaponInit`, `Shell`, `ShellSchedule`, `WorldRecipient`, `GimmickRecipient`, `ShellRecipient`, `ShellSource`, `ShellHit`).
 
 ---
 
-## 4. Module Dependency Architecture (v0.4.1 — Strictly Acyclic)
+## 3. Hook Engine & 7-Domain Hook Architecture (`hooks/`)
 
-```
-Layer 6:  src/dllmain.cpp
-Layer 5:  src/game_hooks.{h,cpp}  |  src/overlay_ui.{h,cpp}  |  src/ally_api.{h,cpp}
-Layer 4:  src/ally_lifecycle.{h,cpp}
-Layer 3:  src/ally_sim.{h,cpp}
-Layer 2b: src/ally_interact.{h,cpp}  (-> ally_pouch.h, ally_input.h)
-Layer 2a: src/ally_pouch.{h,cpp}  |  src/ally_input.{h,cpp}
-Layer 1:  src/ally_state.{h,cpp}
-Layer 0:  include/mhw_ally_api.h  |  src/engine_1523.h  |  src/caller_tables.h  |  src/hook_engine.{h,cpp}  |  src/log.{h,cpp}
-```
+### 3.1 x64 Patch Primitives (`core/hook_engine.{h,cpp}`)
+`HookArena` allocates near-executable relays/trampolines within `±2 GB` of `MonsterHunterWorld.exe`. `WriteExecMem` suspends peer threads with RIP boundary checking and flushes instruction caches. Eight patch primitives are supported (currently **708 hooks** total):
+
+| Patch Primitive | Count | Usage |
+| :--- | :---: | :--- |
+| `InstallTrampolineHook` | 347 | Function-entry detours with Capstone-verified prologue relocation (chains external `7B FF 24 25` and `12B mov-rax-jmp-rax` hooks) |
+| `InstallRelativeCallHook` | 221 | Exact `E8 rel32` call-site redirection (eliminates legacy coarse return-address tables) |
+| `InstallPointerLoadHook` | 62 | RIP-relative pointer loads (`RAX`/`RCX`/`RDX`) redirected to per-player operands |
+| `InstallDirectReplaceHook` | 52 | Compact leaf getters/gates without trampoline overhead |
+| `InstallInstructionCallHook` | 18 | Audited position-independent instruction replacement via MASM x64 operand thunks (`ally_presentation_x64.asm`) |
+| `InstallVirtualCallHook` | 5 | `call [r8+0xA0]` virtual dispatch redirection retaining native ABI |
+| `InstallByteCompareHook` | 2 | `cmp byte ptr [rax+disp32], 0` flag-preserving hooks (e.g. death fade & `gm063` intro state) |
+| `InstallDrawDispatchHook` | 1 | `mov rcx, r8 / jmp [rax+0x60]` tail draw dispatch filter for MoveLine `0x16` / Pass `0x10` units |
+
+### 3.2 Domain Hook Groups (`src/hooks/game_hooks.cpp` + `hooks_*.cpp`)
+
+| Domain File | Hook Count | Primary Responsibilities |
+| :--- | :---: | :--- |
+| `hooks_player.cpp` | 54 | `sPlayer` tick/registration/`isMainPlayer`/`getMainPlayer`, `uPlayer` move/lateMove/onMessage/reset/consumeItem, `PlMaster` lifecycle & action routing |
+| `hooks_weapons_combat.cpp` | 116 | All melee & ranged weapons (`uWp00..13`), `uHumanClaw`, kinsect, shells & serial closures, hitstop, hit effects, Health Augment, mantles/boosters, quest stats |
+| `hooks_input.cpp` | 58 | `sMhPad` / `sMhKb` / `sMhMouse` virtualization, `InputBank` isolation, `PlMaster::readPadIntoVPad`, `CmdCtrl::update`, `CmdCtrlCalcStickDir`, Gesture/Pose eval, `WorkingSave` reads |
+| `hooks_hud_ui.cpp` | 90 | `uMhGUI::move`/`moveAfter`, `sMhGUI` item bar / radial / ammo / popups / notifications / transitions, `sChat`, `sActBtnHud`, `uGUIHudStatusSideBar`, world pop icons |
+| `hooks_camera_audio.cpp` | 78 | `sMhCamera::move`, `uMhCamera::move`, `cPlCameraController`, camera blend/return/interp/shake, `PlayerCamColClone`, Wwise listener/BGM/spatial zones, `worldToScreen` |
+| `hooks_render_fade.cpp` | 92 | `sCamera::draw`, `sMhRender::resolveDisplay`, `cRenderDevice::Present`, MoveLine `0x16` filter draw (`uNewDOFFilter`, `uRadialBlurFilter`, `uDepthColorFilter`), `cFade` / `uImagePlaneFilter`, `sTime` effects, actor scene/DoF/LED presentation |
+| `hooks_interact_world.cpp` | 220 | Native `sActBtn` / `PassiveObject` / `msg 0x2E`, gathering & carving loot tables, `uGm063` camp wingdrake, `uAnimal036` wedge beetle, Farcaster (`0x17A8040`), ballista aim, life-ride, fishing, `uAiEm` combat/alert state, Wide-Range/Horn/QuestExit delivery |
 
 ---
 
-## 5. Verification Checklist
+## 4. Gameplay Subsystems (`gameplay/`)
 
-1. Static binary signature, prologue & caller-table verification (optionally set `MHW_TEXT_BIN`):
+- **Lifecycle & Loadouts (`ally_lifecycle.cpp`, `ally_loadout.cpp`)**: Ticket submission (`sPlayer::submitTickets`), `uMhCamera` creation on MoveLine `0x10`, `PlSlave` 4-callback cleanup and upgrade to shared cloned `PlMaster` vtable, synchronous `cpPlSkillController` rebuild, non-stacking `cPlKitchenEffect` meal buffs (with Felyne Moxie `+0x7C6` and auto-reapply on revive) followed by Fatalis 4pc (`200/200`), and `CloneHost` / `HostMySet` / `CustomFields` loadout synthesis.
+- **Simulation, Raycast & Observation (`ally_sim.cpp`, `ally_raycast.cpp`, `ally_observation.cpp`)**: Native `PlMaster` preMove/postMove/reset/command update orchestration, camera-free aim raycast fallback (`uPlayer + 0x12700` + `UnitGroup 0x22` `cpObjCollision` hurtbox intersection), and SEH-protected `MhwAllyObservation` capture (Ally + up to 8 nearest large monsters).
+- **Virtual Pouch & Crafting (`ally_pouch.cpp`)**: `SRWLOCK`-protected per-slot pouch with vanilla stack limits (`0x18974D0`), infinite item handling (`0x1897FE0`), custom spawn pouch overrides, and `rItemMake` (`0x5012008`) standalone crafting.
+- **Input & `.mha` v2 Recorder (`ally_input_bank.cpp`, `ally_input_providers.cpp`, `ally_input_recorder.cpp`)**: Per-slot `InputBank` switching, `BasicMove`/`Mirror`/`Replay`/`Gamepad` (dynamic XInput with raw button & analog `LT`/`RT` trigger pass-through)/`External` providers, zero-skew pre-cam/post-cam `.mha` v2 capture on MoveLine 10 authoritative timing, polar stick interpolation (`LerpStickPolar`), and per-slot independent playback cursors.
+- **Scene Interaction, Fishing & World Delivery (`ally_interact_registry.cpp`, `ally_interact_world.cpp`, `ally_fishing.cpp`, `world_delivery.cpp`)**: Native `sActBtn` candidate borrowing with per-slot loot/carve quotas and salted PRNG, wedge beetle / wingdrake / farcaster / ballista / stage-gimmick isolation, independent fishing state, per-player `uAiEm` combat/alert routing, native Wide-Range & Hunting Horn song fan-out, and quest-exit dispatch.
+
+---
+
+## 5. Presentation & Multi-View Subsystems (`presentation/`)
+
+### 5.1 Per-Slot Presentation, HUD, Fade & Time
+- **`ally_presentation.{h,cpp}` + `ally_presentation_x64.asm`**: Isolates per-player active camera, blend/interpolation/return, camera shakes, DoF buffers, event camera render outputs, controller LEDs, actor scene projection, sound equip state, and filter unit ownership.
+- **`ally_hud.{h,cpp}`**: Classifies 20+ `HudUnitKind` vtables, executes `HudFocusScope` during `uMhGUI::move`/`moveAfter`, performs `O(1)` in-place `cUnitRef` & component rebinding for cached HUD units (`Gauge`, `ExGauge`, `ItemWindow`, `BowLockOn`, `BowgunLockOn`, `RodLockOn`, `StatusSideBar`), sanitizes `uGUIHudNameHead` entries (`SanitizeHudNameHeadEntries`) to clear Host name/icon bleed on Ally units, and restores all tracked HUDs to Host before despawn or unload.
+- **`ally_fade.{h,cpp}` & `ally_time.{h,cpp}`**: Per-player death/warp fade tracking (`cFade` / `uImagePlaneFilter`) and per-player `sTime` effect request isolation.
+
+### 5.2 Multi-View Rendering (`VP[3]`): SubDisplay & Legacy Viewport Lab
+- **Independent SubDisplay Window (`ally_subdisplay.{h,cpp}`)**:
+  - Hooks `sMhRender::resolveDisplay` (`0x22979F0`) and `cRenderDevice::Present` (`0x23AA290`).
+  - Replicates MT Framework's native `SubDisplay` pass (`displayIdx = 1` / `VP[3]`): optionally binds a dedicated `SceneViewContext` (preventing TAA history ghosting between VP[0] and VP[3]), forces `isHdrOutput = 0` prior to `sCamera::draw` so `uToneMapFilter` outputs SDR `[0..1]`, and temporarily clears `sMhRender` DX12 Async Compute split flags (`+0xA2`, `+0xA4`) during Pass 1 so Pass 0 preserves full native DX12 Async Compute while Pass 1 avoids colliding on singleton `mCmdLists[8..9]`.
+  - **Zero-SwapChain GPU Readback / GDI Presenter**: Dedicated Win32 window thread renders harvested frames via GDI DIB without creating a second DXGI SwapChain (DX12 uses a 3-slot resolved-texture ring + `D3D12_COMMAND_LIST_TYPE_COPY` queue + 3-slot readback ring; DX11 uses a 3-slot `D3D11_USAGE_STAGING` ring with `D3D11_MAP_FLAG_DO_NOT_WAIT`). Supports Windowed (free resize, presets, Always-on-Top) and Monitor 2 Borderless Fullscreen (with automatic single-monitor fallback).
+- **Same-Buffer Viewport Lab (`ally_presentation.cpp`)**: Uses `sCamera::cViewport[8]` (`VP[0] + VP[3]`) for PiP Bottom-Right / Top-Right and Native Split Left/Right or Top/Bottom. `DrawPlayerFilterUnit` skips `uMhGUI::draw` / `cGUI::draw` on `VP[3]` because native Pass `0x10` 2D HUD coordinates are baked exclusively for `VP[0]`.
+
+### 5.3 Overlay UI (`overlay_ui.cpp`, `overlay_ui_panels.cpp`)
+Registers a tabbed control panel into `mhw_overlay.dll` exposing multi-slot Spawn/Despawn (`Slots 1..3`, Spawn/Despawn All), Focus switching (Takeover / Spectate / Return to Host), SubDisplay & Legacy Viewport Lab controls + live diagnostics, Control Profile (shadow save), Loadout/Meal builder, `.mha` Recorder/Replayer, and per-slot telemetry.
+
+---
+
+## 6. Pure-C11 ABI v1 (`include/mhw_ally_api.h`, Build 5)
+
+- Single export `MhwAlly_GetApi(1U)` returning `const MhwAllyApiV1*` (`MHW_ALLY_MAGIC = 0x594C4C41U`, `MHW_ALLY_API_VERSION = 1U`, `MHW_ALLY_RUNTIME_BUILD = 5U`).
+- 9 explicitly packed (`#pragma pack(push, 8)`) zero-implicit-padding POD structs with `structSize` versioning (`MhwAllyFrameInput`, `MhwAllyControlProfile`, `MhwAllyMealSpec`, `MhwAllyPouchItem`, `MhwAllyLoadoutSpec`, `MhwAllySelfObs`, `MhwAllyMonsterObs`, `MhwAllyObservation`, `MhwAllyRecorderStatus`).
+- 30 original Build 4 functions (targeting primary Slot 1) plus 23 append-only Build 5 multi-slot functions (`GetSlotLifecycleState` .. `GetSlotRecorderStatus`) supporting `Slots 1..3` (and `0..3` for observation/pouch queries).
+- Acyclic lock ordering (`g_c11_reg_lock -> g_ext_provider_lock -> g_c11_cb_lock`) guarantees deadlock-free callback drain prior to external plugin unload.
+
+---
+
+## 7. Build & Static Verification Checklist
+
+1. **Static Binary & Call-Edge Verification** (`tests/verify_prologues.py`):
    ```powershell
    python tests\verify_prologues.py
    ```
-   Verifies all **80** hook prologues (instruction boundaries, zero RIP-relative/branch opcodes, pairing with `game_hooks.cpp`), all engine call targets, **180** `kAllyNullHmCtrlRetRvas`, **127** `kAllyDenyIsMainRetRvas`, **17** `kAllyExternalAllowIsMainRetRvas`, and **7** `kAllyCtrlSaveRetRvas` directly against `text_1523.bin`.
-2. Pure-C11 & C++17 SDK header verification (`include/mhw_ally_api.h`) under `/TC /std:c11 /W4 /WX` and `/TP /std:c++17 /W4 /WX`.
-3. Clean native MSVC `/std:c++17 /W4 /WX` build & deploy:
+   Verifies all **708/708** hooks (Capstone instruction boundaries, exact prologue/site bytes, pairing across all 7 domain hook files and `RemoveAllHooksInternal()`), **322/322** engine call targets, **148/148** non-code RVAs, Pass 10 RIP-relative data RVAs, native call-edge/decision windows, and optional `mhw.db` function-start / DTI cross-checks.
+2. **SDK Header Dual-Standard Compile Check**:
+   `cl /TC /std:c11 /W4 /WX /Zs include\mhw_ally_api.h` and `cl /TP /std:c++17 /W4 /WX /Zs include\mhw_ally_api.h`.
+3. **Native MSVC Build & Deploy**:
    ```bat
    build.bat --deploy
    ```
-
----
-
-## 6. Future Stage 4 Roadmap
-- **Multi-Ally Slot Table (`AllySlot[3]`)**: Generalize single `g_ally` / `g_ally_pouch` into a fixed 3-slot registry keyed by `uPlayer*` and `PlMaster*` for full 4-hunter local offline parties.
-- **Built-In Behavior-Tree / Utility Combat AI Plugin**: Separate external DLL built against `include/mhw_ally_api.h` consuming `MhwAllyObservation` for autonomous positioning, combo selection, sharpening, healing, and dodging.
+   Assembles `src\presentation\ally_presentation_x64.asm` via `ml64.exe` and compiles all 35 C++17 translation units with `/O2 /GL /GR- /MT /EHsc /W4 /WX` (linking `kernel32.lib`, `user32.lib`, `gdi32.lib`, `dxgi.lib`, `d3d12.lib`, `d3d11.lib`) into `build\mhw_ally.dll`.

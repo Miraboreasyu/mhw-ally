@@ -175,17 +175,7 @@ public:
 
     void Sample(const AllyInputContext& ctx, AllyFrameInput& out) override {
         out = AllyFrameInput{};
-        std::uint8_t directionalType = 0U;
-        if (ctx.ctx && ctx.ctx->inventory.IsProfileOverrideEnabled()) {
-            MhwAllyControlProfile prof{};
-            ctx.ctx->inventory.GetControlProfile(prof);
-            directionalType = prof.directionalType;
-        } else if (void* sUserData = ReadGlobalPtr(g_base, kRvaGlobalSUserData)) {
-            if (const void* save = EngineFn<FnSUserDataGetSave_t>(g_base, kRvaFnSUserDataGetSave)(sUserData)) {
-                directionalType = CRefAt<std::uint8_t>(save, 0x1403F1U);
-            }
-        }
-        out.cam_rel = (directionalType == 0U) ? 1U : 0U;
+        out.auto_sheathe_enabled = ctx.ctx->policy.allow_auto_sheathe.load(std::memory_order_relaxed);
         if (ctx.is_dead) return;
 
         static const auto getState = LoadXInputGetState();
@@ -215,15 +205,13 @@ public:
             return bits;
         };
         rawBits |= stickBits(pad.lx, pad.ly, 0x10000U) | stickBits(pad.rx, pad.ry, 0x100000U);
-        if (const void* sPad = ReadGlobalPtr(g_base, kRvaGlobalSMhPad)) {
-            for (std::size_t i = 0; i < 46U; ++i) {
-                const auto bind = CRefAt<std::uint32_t>(sPad, 0xE90U + i * 4U);
-                if ((bind & 0xFFFFU) != 0xFFFFU && (rawBits & bind) != 0U) out.vpad_bits |= 1ULL << i;
-            }
-        }
+
+        out.has_raw_pad  = true;
+        out.raw_pad_bits = rawBits;
+        out.l_trigger    = static_cast<float>(pad.left_trigger) * (1.0f / 255.0f);
+        out.r_trigger    = static_cast<float>(pad.right_trigger) * (1.0f / 255.0f);
         NormalizeStick(pad.lx, pad.ly, 7849.0f, out.lx, out.ly);
         NormalizeStick(pad.rx, pad.ry, 8689.0f, out.rx, out.ry);
-        out.auto_sheathe_enabled = ctx.ctx->policy.allow_auto_sheathe.load(std::memory_order_relaxed);
     }
 };
 

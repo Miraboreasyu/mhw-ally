@@ -1038,4 +1038,46 @@ void RunStatusSideBarRefresh(void* sidebar, FnVoidPtr_t original) {
     }
 }
 
+void SanitizeHudNameHeadEntries(void* gui) noexcept {
+    if (!gui || !g_base || !g_players.AnyNonIdleAlly()) return;
+    const auto vftRva = reinterpret_cast<std::uintptr_t>(CRefAt<void*>(gui, 0U)) - g_base;
+    if (vftRva != kRvaVftUGuiHudNameHead) return;
+    if (CRefAt<std::int32_t>(gui, kOffUMhGuiState) == 0) return;
+
+    void* saveSlot = nullptr;
+    using FnGetSave_t = void*(__fastcall*)(void*);
+    if (void* sUserData = ReadGlobalPtr(g_base, kRvaGlobalSUserData)) {
+        saveSlot = EngineFn<FnGetSave_t>(g_base, kRvaFnSUserDataGetSave)(sUserData);
+    }
+    const char* hostSaveName = saveSlot
+        ? reinterpret_cast<const char*>(static_cast<const std::uint8_t*>(saveSlot) + 0x50U)
+        : nullptr;
+    if (!hostSaveName) return;
+
+    constexpr std::size_t kOffNameHeadEntries   = 0x28F0U;
+    constexpr std::size_t kStrideNameHeadEntry  = 0x1C0U;
+    constexpr std::size_t kCountNameHeadEntries = 32U;
+
+    using FnCGuiObjSetHide_t = void(__fastcall*)(void* cGuiObj, std::uint8_t hide);
+    auto setHide = EngineFn<FnCGuiObjSetHide_t>(g_base, kRvaFnCGuiObjSetHide);
+
+    auto* base = static_cast<std::uint8_t*>(gui) + kOffNameHeadEntries;
+    for (std::size_t i = 0; i < kCountNameHeadEntries; ++i) {
+        auto* entry = base + i * kStrideNameHeadEntry;
+        void* unit = CRefAt<void*>(entry, 0x18U);
+        if (!IsUnitLive(unit)) continue;
+        if (!g_players.FindAllyByPlayer(unit)) continue;
+
+        if (CRefAt<const char*>(entry, 0x100U) == hostSaveName) {
+            RefAt<const char*>(entry, 0x100U) = nullptr;
+            if (void* textCtrl = CRefAt<void*>(entry, 0x40U)) {
+                setHide(textCtrl, 1U);
+            }
+            if (void* iconCtrl = CRefAt<void*>(entry, 0x138U)) {
+                setHide(iconCtrl, 1U);
+            }
+        }
+    }
+}
+
 } // namespace mhw_ally

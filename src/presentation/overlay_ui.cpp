@@ -463,6 +463,8 @@ void MHW_OVERLAY_CALL OnDrawAllyTab(const MhwOverlayTabCtx* ctx, void* /*userDat
         }
     }
 
+    DrawSubDisplayPanel(ui, uiScale);
+    DrawLegacyViewportLabPanel(ui, uiScale);
     DrawControlProfilePanel(ui, uiScale, ally);
     DrawMealAndLoadoutPanel(ui, uiScale, ally, state, loadoutSpec);
     DrawCombatAndInteractPanel(ui, uiScale, ally, state);

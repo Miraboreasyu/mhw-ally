@@ -1,4 +1,5 @@
 #include "mhw_ally/presentation/ally_presentation.h"
+#include "mhw_ally/presentation/ally_subdisplay.h"
 #include "mhw_ally/core/ally_object_scope.h"
 
 #include "mhw_ally/core/ally_state.h"
@@ -17,6 +18,9 @@
 #include "mhw_ally/engine/memory.h"
 #include "mhw_ally/engine/offsets.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -1067,6 +1071,338 @@ void RetirePlayerFilterUnits(void* ctrl) {
         auto* unit = CRefAt<void*>(ctrl, kOffPlMasterFilterCtrl + offset);
         if (IsUnitLive(unit)) remove(render, unit);
     }
+}
+
+namespace {
+
+constexpr std::size_t kVp3Offset       = kAllySecondaryViewportIdx * kSizeSCameraViewport;
+constexpr std::size_t kOffVpCurrMat    = 0xF0U;
+constexpr std::size_t kOffVpPrevMat    = 0x170U;
+constexpr std::size_t kSizeVpMatPair   = 0x80U;
+
+std::atomic<std::uint8_t>  g_legacy_vp_mode{static_cast<std::uint8_t>(LegacyViewportMode::kOff)};
+std::atomic<std::uint32_t> g_legacy_vp_target_slot{0U}; // 0 = auto active non-primary player
+std::atomic<bool>          g_legacy_vp_skip_filters{true};
+std::atomic<float>         g_legacy_vp_pip_scale{0.36f};
+std::atomic<std::uint32_t> g_legacy_vp_observed_passes{0U};
+std::atomic<std::uint32_t> g_legacy_vp3_draw_frames{0U};
+
+SRWLOCK                   g_legacy_vp_lock = SRWLOCK_INIT;
+bool                      g_legacy_vp_applied = false;
+PlayerContextRef          g_legacy_vp_secondary_owner;
+void*                     g_legacy_vp_last_cam = nullptr;
+LegacyViewportDiagnostics g_legacy_vp_diag{};
+
+const LocalPlayerContext* ChooseSecondaryViewportOwner(const LocalPlayerContext* primaryView) noexcept {
+    if (!primaryView) return nullptr;
+    const std::uint32_t targetSlot = g_legacy_vp_target_slot.load(std::memory_order_relaxed);
+    if (targetSlot >= kPrimaryAllySlotId && targetSlot < kMaxLocalPlayers) {
+        const auto& preferred = g_players.Slot(targetSlot);
+        if (preferred.IsActive() && &preferred != primaryView) {
+            return &preferred;
+        }
+    }
+    for (std::uint32_t slot = kPrimaryAllySlotId; slot < kMaxLocalPlayers; ++slot) {
+        const auto& candidate = g_players.Slot(slot);
+        if (candidate.IsActive() && &candidate != primaryView) {
+            return &candidate;
+        }
+    }
+    if (!primaryView->IsHost() && g_players.Host().IsActive()) {
+        return &g_players.Host();
+    }
+    return nullptr;
+}
+
+void* ResolveSecondaryViewportCamera(const LocalPlayerContext& owner, void* hostCam) {
+    if (void* personal = GetPlayerActiveCamera(owner); IsUnitLive(personal)) {
+        return personal;
+    }
+    if (owner.IsHost()) {
+        return IsUnitLive(hostCam) ? hostCam : nullptr;
+    }
+    if (!owner.IsActive()) return nullptr;
+    void* allyCam = owner.identity.cam.load(std::memory_order_acquire);
+    return (IsUnitLive(allyCam) && IsUMhCameraDti(allyCam)) ? allyCam : nullptr;
+}
+
+void SnapshotViewportRectsLocked(const void* sMhCam) noexcept {
+    if (!sMhCam) return;
+    g_legacy_vp_diag.screen_rect[0] = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenLeft);
+    g_legacy_vp_diag.screen_rect[1] = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenTop);
+    g_legacy_vp_diag.screen_rect[2] = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenRight);
+    g_legacy_vp_diag.screen_rect[3] = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenBottom);
+
+    g_legacy_vp_diag.vp0_rect[0] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectLeft);
+    g_legacy_vp_diag.vp0_rect[1] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectTop);
+    g_legacy_vp_diag.vp0_rect[2] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectRight);
+    g_legacy_vp_diag.vp0_rect[3] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectBottom);
+
+    g_legacy_vp_diag.vp3_rect[0] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectLeft + kVp3Offset);
+    g_legacy_vp_diag.vp3_rect[1] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectTop + kVp3Offset);
+    g_legacy_vp_diag.vp3_rect[2] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectRight + kVp3Offset);
+    g_legacy_vp_diag.vp3_rect[3] = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectBottom + kVp3Offset);
+
+    g_legacy_vp_diag.vp0_pass = CRefAt<std::uint8_t>(sMhCam, kOffSCameraVpPassIdx);
+    g_legacy_vp_diag.vp3_pass = CRefAt<std::uint8_t>(sMhCam, kOffSCameraVpPassIdx + kVp3Offset);
+}
+
+} // namespace
+
+void SetLegacyViewportMode(LegacyViewportMode mode) noexcept {
+    if (mode != LegacyViewportMode::kOff) {
+        SetSubDisplayMode(SubDisplayMode::kOff);
+    }
+    g_legacy_vp_mode.store(static_cast<std::uint8_t>(mode), std::memory_order_release);
+}
+
+LegacyViewportMode GetLegacyViewportMode() noexcept {
+    const auto raw = g_legacy_vp_mode.load(std::memory_order_acquire);
+    return raw <= static_cast<std::uint8_t>(LegacyViewportMode::kSplitTopBottom)
+               ? static_cast<LegacyViewportMode>(raw)
+               : LegacyViewportMode::kOff;
+}
+
+void SetLegacyViewportTargetSlot(std::uint32_t slotId) noexcept {
+    g_legacy_vp_target_slot.store(slotId < kMaxLocalPlayers ? slotId : 0U, std::memory_order_release);
+}
+
+std::uint32_t GetLegacyViewportTargetSlot() noexcept {
+    return g_legacy_vp_target_slot.load(std::memory_order_acquire);
+}
+
+void SetLegacyViewportSkipFilters(bool skip) noexcept {
+    g_legacy_vp_skip_filters.store(skip, std::memory_order_release);
+}
+
+bool GetLegacyViewportSkipFilters() noexcept {
+    return g_legacy_vp_skip_filters.load(std::memory_order_acquire);
+}
+
+void SetLegacyViewportPipScale(float scale) noexcept {
+    g_legacy_vp_pip_scale.store(std::clamp(scale, 0.20f, 0.55f), std::memory_order_release);
+}
+
+float GetLegacyViewportPipScale() noexcept {
+    return g_legacy_vp_pip_scale.load(std::memory_order_acquire);
+}
+
+LegacyViewportDiagnostics GetLegacyViewportDiagnostics() noexcept {
+    AcquireSRWLockShared(&g_legacy_vp_lock);
+    LegacyViewportDiagnostics out = g_legacy_vp_diag;
+    ReleaseSRWLockShared(&g_legacy_vp_lock);
+    out.requested_mode = GetLegacyViewportMode();
+    out.skip_filters = GetLegacyViewportSkipFilters();
+    out.observed_pass_mask = g_legacy_vp_observed_passes.load(std::memory_order_relaxed);
+    out.vp3_draw_frames = g_legacy_vp3_draw_frames.load(std::memory_order_relaxed);
+    return out;
+}
+
+void ResetLegacySecondaryViewport(void* sMhCam, FnSCameraSetActiveCamRaw_t setActiveCamRaw, void* dyingCam) {
+    if (IsSubDisplayEnabled() && !g_legacy_vp_applied) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_legacy_vp_lock);
+    const bool matchesDying = dyingCam && sMhCam &&
+                              CRefAt<void*>(sMhCam, kOffSMhCameraActive + kVp3Offset) == dyingCam;
+    if (!g_legacy_vp_applied && !matchesDying) {
+        if (sMhCam && !dyingCam) {
+            g_legacy_vp_diag.applied = false;
+            g_legacy_vp_diag.secondary_cam = 0U;
+            SnapshotViewportRectsLocked(sMhCam);
+        }
+        ReleaseSRWLockExclusive(&g_legacy_vp_lock);
+        return;
+    }
+
+    if (sMhCam) {
+        RefAt<std::uint8_t>(sMhCam, kOffSCameraVpLayoutMode) = 0U;
+        RefAt<std::uint8_t>(sMhCam, kOffSMhCameraVp0ActiveFlag + kVp3Offset) = 0U;
+        RefAt<std::uint8_t>(sMhCam, kOffSCameraVpLayoutMode + kVp3Offset) = 0U;
+        if (setActiveCamRaw) {
+            setActiveCamRaw(sMhCam, static_cast<std::int32_t>(kAllySecondaryViewportIdx), nullptr);
+        } else {
+            RefAt<void*>(sMhCam, kOffSMhCameraActive + kVp3Offset) = nullptr;
+        }
+        if (g_base) {
+            auto* refs = EngineFn<FnCUnitRefGetMgr_t>(g_base, kRvaFnCUnitRefGetMgr)();
+            if (refs) {
+                EngineFn<FnCUnitRefAssign_t>(g_base, kRvaFnCUnitRefAssign)(
+                    refs, nullptr,
+                    static_cast<std::uint8_t*>(sMhCam) + kOffSMhCameraVpUnitRefs +
+                        kAllySecondaryViewportIdx * kSizeCUnitRef);
+            }
+        }
+        SnapshotViewportRectsLocked(sMhCam);
+    }
+
+    g_legacy_vp_applied = false;
+    g_legacy_vp_secondary_owner = {};
+    g_legacy_vp_last_cam = nullptr;
+    g_legacy_vp_diag.applied = false;
+    g_legacy_vp_diag.secondary_cam = 0U;
+    ReleaseSRWLockExclusive(&g_legacy_vp_lock);
+}
+
+bool SyncLegacySecondaryViewport(void* sMhCam, const LocalPlayerContext* primaryView,
+                                 FnSCameraSetActiveCamRaw_t setActiveCamRaw, void* hostCam) {
+    if (!sMhCam) return false;
+    const LegacyViewportMode mode = GetLegacyViewportMode();
+    if (mode == LegacyViewportMode::kOff || !primaryView ||
+        !g_hooks_ok.load(std::memory_order_acquire) ||
+        g_shutting_down.load(std::memory_order_acquire)) {
+        ResetLegacySecondaryViewport(sMhCam, setActiveCamRaw);
+        return false;
+    }
+
+    // Do not hijack slot 3 if an offscreen render target is ever bound to it.
+    if (CRefAt<void*>(sMhCam, kOffSCameraVpRenderTarget + kVp3Offset) != nullptr) {
+        ResetLegacySecondaryViewport(sMhCam, setActiveCamRaw);
+        return false;
+    }
+
+    const auto* secondaryOwner = ChooseSecondaryViewportOwner(primaryView);
+    if (!secondaryOwner) {
+        ResetLegacySecondaryViewport(sMhCam, setActiveCamRaw);
+        return false;
+    }
+
+    void* priCam = CRefAt<void*>(sMhCam, kOffSMhCameraActive);
+    void* secCam = ResolveSecondaryViewportCamera(*secondaryOwner, hostCam);
+    if (!secCam || secCam == priCam) {
+        ResetLegacySecondaryViewport(sMhCam, setActiveCamRaw);
+        return false;
+    }
+
+    std::int32_t scrL = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenLeft);
+    std::int32_t scrT = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenTop);
+    std::int32_t scrR = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenRight);
+    std::int32_t scrB = CRefAt<std::int32_t>(sMhCam, kOffSCameraScreenBottom);
+    if (scrR - scrL < 64 || scrB - scrT < 64) {
+        scrL = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectLeft);
+        scrT = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectTop);
+        scrR = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectRight);
+        scrB = CRefAt<std::int32_t>(sMhCam, kOffSCameraVpRectBottom);
+    }
+    if (scrR - scrL < 64 || scrB - scrT < 64) {
+        scrL = 0;
+        scrT = 0;
+        scrR = 1920;
+        scrB = 1080;
+    }
+
+    std::uint8_t vp0Layout = 0U;
+    std::uint8_t vp3Layout = 1U;
+    if (mode == LegacyViewportMode::kSplitLeftRight) {
+        vp0Layout = 4U; // MT Framework native Left-Half preset
+        vp3Layout = 5U; // MT Framework native Right-Half preset
+    } else if (mode == LegacyViewportMode::kSplitTopBottom) {
+        vp0Layout = 2U; // MT Framework native Top-Half preset
+        vp3Layout = 3U; // MT Framework native Bottom-Half preset
+    } else {
+        vp0Layout = 0U; // Full screen primary
+        vp3Layout = 1U; // Custom pixel rect PiP
+        const float scale = GetLegacyViewportPipScale();
+        const std::int32_t totalW = scrR - scrL;
+        const std::int32_t totalH = scrB - scrT;
+        const std::int32_t pipW = std::max<std::int32_t>(160, static_cast<std::int32_t>(totalW * scale));
+        const std::int32_t pipH = std::max<std::int32_t>(90, static_cast<std::int32_t>(totalH * scale));
+        const std::int32_t marginX = std::max<std::int32_t>(16, totalW / 80);
+        const std::int32_t marginY = std::max<std::int32_t>(16, totalH / 45);
+
+        const std::int32_t rectR = scrR - marginX;
+        const std::int32_t rectL = std::max<std::int32_t>(scrL, rectR - pipW);
+        std::int32_t rectT = scrT + marginY;
+        std::int32_t rectB = std::min<std::int32_t>(scrB, rectT + pipH);
+        if (mode == LegacyViewportMode::kPipBottomRight) {
+            rectB = scrB - marginY;
+            rectT = std::max<std::int32_t>(scrT, rectB - pipH);
+        }
+        RefAt<std::int32_t>(sMhCam, kOffSCameraVpRectLeft + kVp3Offset)   = rectL;
+        RefAt<std::int32_t>(sMhCam, kOffSCameraVpRectTop + kVp3Offset)    = rectT;
+        RefAt<std::int32_t>(sMhCam, kOffSCameraVpRectRight + kVp3Offset)  = rectR;
+        RefAt<std::int32_t>(sMhCam, kOffSCameraVpRectBottom + kVp3Offset) = rectB;
+    }
+
+    RefAt<std::uint8_t>(sMhCam, kOffSCameraVpLayoutMode) = vp0Layout;
+    if (CRefAt<void*>(sMhCam, kOffSMhCameraActive + kVp3Offset) != secCam) {
+        if (setActiveCamRaw) {
+            setActiveCamRaw(sMhCam, static_cast<std::int32_t>(kAllySecondaryViewportIdx), secCam);
+        } else {
+            RefAt<void*>(sMhCam, kOffSMhCameraActive + kVp3Offset) = secCam;
+        }
+    }
+    RefAt<std::uint8_t>(sMhCam, kOffSCameraVpClipFlag + kVp3Offset)     = CRefAt<std::uint8_t>(sMhCam, kOffSCameraVpClipFlag);
+    RefAt<std::uint8_t>(sMhCam, kOffSCameraVpLayoutMode + kVp3Offset)   = vp3Layout;
+    RefAt<std::uint8_t>(sMhCam, kOffSCameraVpPassIdx + kVp3Offset)      = CRefAt<std::uint8_t>(sMhCam, kOffSCameraVpPassIdx);
+    RefAt<std::uint8_t>(sMhCam, kOffSMhCameraVp0ActiveFlag + kVp3Offset) = 1U;
+
+    AcquireSRWLockExclusive(&g_legacy_vp_lock);
+    const bool newlyActivated = !g_legacy_vp_applied || (g_legacy_vp_last_cam != secCam);
+    g_legacy_vp_applied = true;
+    g_legacy_vp_secondary_owner = PlayerContextRef(const_cast<LocalPlayerContext*>(secondaryOwner));
+    g_legacy_vp_last_cam = secCam;
+    g_legacy_vp_diag.applied = true;
+    g_legacy_vp_diag.primary_slot = primaryView->identity.slot_id;
+    g_legacy_vp_diag.secondary_slot = secondaryOwner->identity.slot_id;
+    g_legacy_vp_diag.primary_cam = reinterpret_cast<std::uintptr_t>(priCam);
+    g_legacy_vp_diag.secondary_cam = reinterpret_cast<std::uintptr_t>(secCam);
+    ReleaseSRWLockExclusive(&g_legacy_vp_lock);
+    return newlyActivated;
+}
+
+void FinalizeLegacySecondaryViewportMatrices(void* sMhCam, bool newlyActivated) noexcept {
+    if (!sMhCam) return;
+    AcquireSRWLockExclusive(&g_legacy_vp_lock);
+    if (g_legacy_vp_applied) {
+        if (newlyActivated) {
+            std::memcpy(static_cast<std::uint8_t*>(sMhCam) + kOffVpPrevMat + kVp3Offset,
+                        static_cast<const std::uint8_t*>(sMhCam) + kOffVpCurrMat + kVp3Offset,
+                        kSizeVpMatPair);
+        }
+        SnapshotViewportRectsLocked(sMhCam);
+    }
+    ReleaseSRWLockExclusive(&g_legacy_vp_lock);
+}
+
+void ObserveLegacyViewportDraw(const void* sCam, const void* /*drawCtx*/, std::uint32_t passIdx) noexcept {
+    if (!sCam || sCam != ReadGlobalPtr(g_base, kRvaGlobalSMhCamera)) return;
+    if (passIdx < 32U) {
+        g_legacy_vp_observed_passes.fetch_or(1U << passIdx, std::memory_order_relaxed);
+    }
+    if (CRefAt<std::uint8_t>(sCam, kOffSMhCameraVp0ActiveFlag + kVp3Offset) != 0U &&
+        CRefAt<std::uint8_t>(sCam, kOffSCameraVpPassIdx + kVp3Offset) == passIdx) {
+        g_legacy_vp3_draw_frames.fetch_add(1U, std::memory_order_relaxed);
+    }
+}
+
+const LocalPlayerContext* ResolveDrawContextPlayerView(const void* drawCtx,
+                                                       const LocalPlayerContext* defaultView,
+                                                       bool* outSkipAllFilters) noexcept {
+    if (outSkipAllFilters) *outSkipAllFilters = false;
+    if (!drawCtx) return defaultView;
+    const std::uint32_t vpIdx = (CRefAt<std::uint32_t>(drawCtx, kOffDrawCtxViewportBits) >> 16U) & 0xFU;
+    if (vpIdx != kAllySecondaryViewportIdx) return defaultView;
+
+    const LocalPlayerContext* subOwner = nullptr;
+    if (QuerySubDisplayDrawFilterPolicy(&subOwner, outSkipAllFilters)) {
+        if (outSkipAllFilters && *outSkipAllFilters) {
+            return nullptr;
+        }
+        return subOwner ? subOwner : defaultView;
+    }
+
+    AcquireSRWLockShared(&g_legacy_vp_lock);
+    const bool applied = g_legacy_vp_applied;
+    const LocalPlayerContext* secOwner = g_legacy_vp_secondary_owner.Get();
+    ReleaseSRWLockShared(&g_legacy_vp_lock);
+
+    if (!applied) return defaultView;
+    if (GetLegacyViewportSkipFilters()) {
+        if (outSkipAllFilters) *outSkipAllFilters = true;
+        return nullptr;
+    }
+    return secOwner ? secOwner : defaultView;
 }
 
 } // namespace mhw_ally

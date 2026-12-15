@@ -25,6 +25,10 @@ struct AllyFrameInput {
     std::uint8_t  menu_9f8 = 0U;
 
     bool          is_mirror = false;
+    bool          has_raw_pad = false;
+    std::uint32_t raw_pad_bits = 0U;
+    float         l_trigger = 0.0f;
+    float         r_trigger = 0.0f;
     bool          sync_pad_buttons_from_host = false;
     bool          use_host_dt = false;
     bool          use_host_aim = false;
