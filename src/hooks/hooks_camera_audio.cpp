@@ -1274,17 +1274,17 @@ bool InstallCameraAudioHooks(HookArena& arena) {
         reinterpret_cast<void**>(&g_orig_umhcamera_move));
 
     ok = ok && InstallTrampolineHook(
-        arena, g_hk_smhcamera_move, "sMhCamera::move", g_base + kRvaHookSMhCameraMove,
-        kPrologueSMhCameraMove, sizeof(kPrologueSMhCameraMove),
-        reinterpret_cast<void*>(&Detour_SMhCameraMove),
-        reinterpret_cast<void**>(&g_orig_smhcamera_move));
-
-    ok = ok && InstallTrampolineHook(
         arena, g_hk_scamera_set_active_cam_raw, "sCamera::setActiveCamRaw",
         g_base + kRvaHookSCameraSetActiveCamRaw,
         kPrologueSCameraSetActiveCamRaw, sizeof(kPrologueSCameraSetActiveCamRaw),
         reinterpret_cast<void*>(&Detour_SCameraSetActiveCamRaw),
         reinterpret_cast<void**>(&g_orig_scamera_set_active_cam_raw));
+
+    ok = ok && InstallTrampolineHook(
+        arena, g_hk_smhcamera_move, "sMhCamera::move", g_base + kRvaHookSMhCameraMove,
+        kPrologueSMhCameraMove, sizeof(kPrologueSMhCameraMove),
+        reinterpret_cast<void*>(&Detour_SMhCameraMove),
+        reinterpret_cast<void**>(&g_orig_smhcamera_move));
 
     ok = ok && InstallTrampolineHook(
         arena, g_hk_smhcamera_blend_to_cam, "sMhCamera::blendToCam",

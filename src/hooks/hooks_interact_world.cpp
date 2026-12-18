@@ -3217,16 +3217,16 @@ bool InstallInteractWorldHooks(HookArena& arena) {
         reinterpret_cast<void**>(&g_actor_action<void, kRvaHookSiegeAreaAction>));
 
     ok = ok && InstallTrampolineHook(
-        arena, g_hk_sactbtn_move, "sActBtn::move", g_base + kRvaHookSActBtnMove,
-        kPrologueSActBtnMove, sizeof(kPrologueSActBtnMove),
-        reinterpret_cast<void*>(&Detour_SActBtnMove),
-        reinterpret_cast<void**>(&g_orig_sactbtn_move));
-
-    ok = ok && InstallTrampolineHook(
         arena, g_hk_sactbtn_push_candidate, "sActBtn::pushCandidate", g_base + kRvaHookSActBtnPushCandidate,
         kPrologueSActBtnPushCandidate, sizeof(kPrologueSActBtnPushCandidate),
         reinterpret_cast<void*>(&Detour_SActBtnPushCandidate),
         reinterpret_cast<void**>(&g_orig_sactbtn_push_candidate));
+
+    ok = ok && InstallTrampolineHook(
+        arena, g_hk_sactbtn_move, "sActBtn::move", g_base + kRvaHookSActBtnMove,
+        kPrologueSActBtnMove, sizeof(kPrologueSActBtnMove),
+        reinterpret_cast<void*>(&Detour_SActBtnMove),
+        reinterpret_cast<void**>(&g_orig_sactbtn_move));
 
     ok = ok && InstallTrampolineHook(
         arena, g_hk_smhnetwork_dispatch_packet, "sMhNetwork::dispatchPacket", g_base + kRvaHookSMhNetworkDispatchPacket,

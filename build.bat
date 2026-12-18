@@ -29,10 +29,12 @@ ml64.exe /nologo /c /WX /Fo"build\ally_presentation_x64.obj" "src\presentation\a
 if errorlevel 1 exit /b 1
 
 echo [BUILD] Compiling mhw_ally.dll ...
-cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /I"include" ^
+cl.exe /nologo /std:c++17 /O2 /GL /GR- /MT /EHsc /W4 /WX /utf-8 /DUNICODE /D_UNICODE /I"include" /I"third_party\mhw_hook\include" ^
     "src\core\dllmain.cpp" ^
     "src\core\log.cpp" ^
     "src\core\hook_engine.cpp" ^
+    "third_party\mhw_hook\src\memory.cpp" ^
+    "third_party\mhw_hook\src\detour.cpp" ^
     "src\core\ally_state.cpp" ^
     "src\core\player_context.cpp" ^
     "src\core\ally_api.cpp" ^

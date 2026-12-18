@@ -44,11 +44,31 @@ void Logf(const char* fmt, ...) {
     if (!g_log_fp) return;
     SYSTEMTIME st{};
     GetLocalTime(&st);
-    std::fprintf(g_log_fp, "[%02u:%02u:%02u.%03u] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    char line[1024];
+    int prefixLen = std::snprintf(line, sizeof(line), "[%02u:%02u:%02u.%03u] ",
+                                  st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    if (prefixLen < 0) prefixLen = 0;
+    const std::size_t off = (static_cast<std::size_t>(prefixLen) < sizeof(line))
+                                ? static_cast<std::size_t>(prefixLen)
+                                : (sizeof(line) - 1U);
     va_list ap;
     va_start(ap, fmt);
-    std::vfprintf(g_log_fp, fmt, ap);
+    const int msgLen = std::vsnprintf(line + off, sizeof(line) - off, fmt, ap);
     va_end(ap);
+
+    if (msgLen >= 0 && off + static_cast<std::size_t>(msgLen) + 1U < sizeof(line)) {
+        const std::size_t total = off + static_cast<std::size_t>(msgLen);
+        line[total] = '\n';
+        std::fwrite(line, 1U, total + 1U, g_log_fp);
+        return;
+    }
+
+    // Fallback for unusually long messages (>1000 bytes).
+    std::fwrite(line, 1U, off, g_log_fp);
+    va_list ap2;
+    va_start(ap2, fmt);
+    std::vfprintf(g_log_fp, fmt, ap2);
+    va_end(ap2);
     std::fputc('\n', g_log_fp);
     std::fflush(g_log_fp);
 }

@@ -1,9 +1,13 @@
 #include "mhw_ally/core/hook_engine.h"
 #include "mhw_ally/core/log.h"
+#include "mhw_hook/detour.h"
+#include "mhw_hook/memory.h"
 
 #include <tlhelp32.h>
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace mhw_ally {
 
@@ -100,25 +104,42 @@ public:
         return true;
     }
 
-    // Calls GetThreadContext on every suspended thread (which also synchronizes suspension)
-    // and reports whether any thread's RIP currently lies within [rangeStart, rangeStart + rangeLen).
-    bool HasRipInRange(std::uintptr_t rangeStart, std::size_t rangeLen) const {
-        const std::uintptr_t rangeEnd = rangeStart + rangeLen;
+    // Calls GetThreadContext on every suspended thread once (which also synchronizes suspension)
+    // and caches every thread's RIP in stack storage. Returns false if any live thread's context
+    // could not be read.
+    bool CaptureRips() {
+        rip_count_ = 0U;
         for (std::size_t i = 0U; i < count_; ++i) {
             alignas(16) CONTEXT ctx{};
             ctx.ContextFlags = CONTEXT_CONTROL;
             if (!GetThreadContext(handles_[i], &ctx)) {
                 if (WaitForSingleObject(handles_[i], 0) != WAIT_OBJECT_0) {
-                    return true;
+                    return false;
                 }
                 continue;
             }
-            const std::uintptr_t rip = static_cast<std::uintptr_t>(ctx.Rip);
-            if (rip >= rangeStart && rip < rangeEnd) {
+            rips_[rip_count_++] = static_cast<std::uintptr_t>(ctx.Rip);
+        }
+        return true;
+    }
+
+    bool HasCapturedRipInRange(std::uintptr_t rangeStart, std::size_t rangeLen) const {
+        const std::uintptr_t rangeEnd = rangeStart + rangeLen;
+        for (std::size_t i = 0U; i < rip_count_; ++i) {
+            if (rips_[i] >= rangeStart && rips_[i] < rangeEnd) {
                 return true;
             }
         }
         return false;
+    }
+
+    // Calls GetThreadContext on every suspended thread (which also synchronizes suspension)
+    // and reports whether any thread's RIP currently lies within [rangeStart, rangeStart + rangeLen).
+    bool HasRipInRange(std::uintptr_t rangeStart, std::size_t rangeLen) {
+        if (!CaptureRips()) {
+            return true;
+        }
+        return HasCapturedRipInRange(rangeStart, rangeLen);
     }
 
     void ResumeAll() {
@@ -130,12 +151,76 @@ public:
             }
         }
         count_ = 0U;
+        rip_count_ = 0U;
     }
 
 private:
-    HANDLE      handles_[kMaxThreads] = {};
-    std::size_t count_ = 0U;
+    HANDLE         handles_[kMaxThreads] = {};
+    std::uintptr_t rips_[kMaxThreads] = {};
+    std::size_t    count_ = 0U;
+    std::size_t    rip_count_ = 0U;
 };
+
+enum class PendingKind : std::uint8_t {
+    TrampolineClean,
+    TrampolineChained,
+    DirectReplace,
+    CallSite,
+};
+
+enum class BatchPatchState : std::uint8_t {
+    Pending,
+    Committed,
+    RipConflict,
+    ContentChanged,
+    Failed,
+};
+
+struct PendingInstall {
+    InlineHook*         hook = nullptr;
+    PendingKind         kind = PendingKind::TrampolineClean;
+    HookArena*          arena = nullptr;
+    const std::uint8_t* expected_orig = nullptr;
+    std::size_t         copy_len = 0U;
+    void*               detour = nullptr;
+    void**              out_orig = nullptr;
+    std::size_t         rel32_offset = 0U;
+    const char*         chain_tag = nullptr;
+    std::uintptr_t      chain_target = 0U;
+    BatchPatchState     state = BatchPatchState::Pending;
+};
+
+struct PendingRemove {
+    InlineHook*     hook = nullptr;
+    BatchPatchState state = BatchPatchState::Pending;
+};
+
+bool                        g_install_batch_active = false;
+ULONGLONG                   g_install_batch_start_ms = 0ULL;
+std::vector<PendingInstall> g_pending_installs;
+
+bool                        g_remove_batch_active = false;
+ULONGLONG                   g_remove_batch_start_ms = 0ULL;
+std::vector<PendingRemove>  g_pending_removes;
+
+void StageInstallEntry(InlineHook& h, PendingKind kind, HookArena* arena,
+                       const std::uint8_t* expectedOrig, std::size_t copyLen,
+                       void* detour, void** outOrig, std::size_t rel32Offset,
+                       const char* chainTag = nullptr, std::uintptr_t chainTarget = 0U) {
+    PendingInstall entry{};
+    entry.hook = &h;
+    entry.kind = kind;
+    entry.arena = arena;
+    entry.expected_orig = expectedOrig;
+    entry.copy_len = copyLen;
+    entry.detour = detour;
+    entry.out_orig = outOrig;
+    entry.rel32_offset = rel32Offset;
+    entry.chain_tag = chainTag;
+    entry.chain_target = chainTarget;
+    entry.state = BatchPatchState::Pending;
+    g_pending_installs.push_back(entry);
+}
 
 enum class WriteExecResult {
     Ok,
@@ -178,17 +263,15 @@ bool WriteExecMem(std::uintptr_t addr, const void* src, std::size_t n) {
 }
 
 void EmitAbsJmp(std::uint8_t* dst, std::uintptr_t target) {
-    dst[0] = 0xFF; dst[1] = 0x25;
-    dst[2] = 0x00; dst[3] = 0x00; dst[4] = 0x00; dst[5] = 0x00;
-    std::memcpy(dst + 6, &target, sizeof(target));
+    mhw_hook::EmitAbsJmp14(dst, target);
 }
 
 bool TryMakeRel32Jmp(std::uintptr_t site, std::uintptr_t target, std::int32_t& outRel32) {
-    const std::intptr_t rel = static_cast<std::intptr_t>(target) - static_cast<std::intptr_t>(site + 5U);
-    if (rel < static_cast<std::intptr_t>(INT32_MIN) || rel > static_cast<std::intptr_t>(INT32_MAX)) {
+    if (!mhw_hook::InRel32(site + 5U, target)) {
         return false;
     }
-    outRel32 = static_cast<std::int32_t>(rel);
+    outRel32 = static_cast<std::int32_t>(
+        static_cast<std::int64_t>(target) - static_cast<std::int64_t>(site + 5U));
     return true;
 }
 
@@ -208,7 +291,9 @@ enum class ChainAttempt {
 ChainAttempt TryChainRel32OverExternal(HookArena& arena, InlineHook& h, const char* name,
                                        std::uintptr_t site, std::size_t patchLen,
                                        std::uintptr_t prevTarget, void* detour,
-                                       void** out_orig, const char* kindTag) {
+                                       void** out_orig, const char* kindTag,
+                                       const std::uint8_t* expectedOrig, std::size_t copyLen,
+                                       std::size_t rel32Offset) {
     std::uint8_t* tramp = arena.Alloc(14U);
     std::uint8_t* relay = arena.Alloc(14U);
     std::int32_t newRel = 0;
@@ -234,6 +319,12 @@ ChainAttempt TryChainRel32OverExternal(HookArena& arena, InlineHook& h, const ch
     h.relay = relay;
     if (out_orig) *out_orig = tramp;
 
+    if (g_install_batch_active) {
+        StageInstallEntry(h, PendingKind::TrampolineChained, &arena, expectedOrig, copyLen,
+                          detour, out_orig, rel32Offset, kindTag, prevTarget);
+        return ChainAttempt::Ok;
+    }
+
     const WriteExecResult wr = WriteExecMemChecked(site, h.orig, patch, patchLen);
     if (wr == WriteExecResult::ContentChanged) {
         Logf("[HOOK] Site 0x%llX changed concurrently while chaining %s %s",
@@ -258,59 +349,69 @@ ChainAttempt TryChainRel32OverExternal(HookArena& arena, InlineHook& h, const ch
 
 } // namespace
 
+bool HookArena::AllocateChunk(std::size_t min_size) {
+    const std::size_t alloc_size = (std::max)(chunk_size_, (min_size + 0xFFFU) & ~std::size_t(0xFFFU));
+    std::uintptr_t mem = 0U;
+    if (mod_base_ != 0U && mod_end_ > mod_base_) {
+        mem = mhw_hook::ReserveNearModule(
+            mod_base_, mod_end_, alloc_size, /*commit=*/true, /*executable=*/true);
+    }
+    if (!mem) {
+        void* p = VirtualAlloc(nullptr, alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        mem = reinterpret_cast<std::uintptr_t>(p);
+    }
+    if (!mem) return false;
+    Chunk ch{};
+    ch.base = reinterpret_cast<std::uint8_t*>(mem);
+    ch.cap  = alloc_size;
+    ch.used = 0U;
+    chunks_.push_back(ch);
+    return true;
+}
+
 bool HookArena::Init(std::uintptr_t mod_base, std::size_t size) {
     if (size == 0U) return false;
-    if (base_) return true;
+    if (!chunks_.empty()) return true;
 
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    const std::uintptr_t gran = si.dwAllocationGranularity ? si.dwAllocationGranularity : 0x10000ULL;
-
-    // Prefer ±2GB locality near mod_base, but fall back to any address since 14-byte FF 25 is absolute.
+    chunk_size_ = (size + 0xFFFU) & ~std::size_t(0xFFFU);
+    mod_base_   = mod_base;
+    mod_end_    = (mod_base != 0U) ? (mod_base + 0x05600000ULL) : 0U;
     if (mod_base != 0U) {
-        const std::uintptr_t min_addr = (mod_base > 0x70000000ULL) ? (mod_base - 0x70000000ULL) : gran;
-        const std::uintptr_t max_addr = mod_base + 0x70000000ULL;
-
-        for (std::uintptr_t probe = (mod_base + 0x08000000ULL) & ~(gran - 1U);
-             probe < max_addr; probe += gran) {
-            void* p = VirtualAlloc(reinterpret_cast<void*>(probe), size,
-                                   MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-            if (p) { base_ = static_cast<std::uint8_t*>(p); cap_ = size; used_ = 0; return true; }
-        }
-        if (mod_base > gran) {
-            for (std::uintptr_t probe = (mod_base - gran) & ~(gran - 1U);
-                 probe > min_addr; probe -= gran) {
-                void* p = VirtualAlloc(reinterpret_cast<void*>(probe), size,
-                                       MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-                if (p) { base_ = static_cast<std::uint8_t*>(p); cap_ = size; used_ = 0; return true; }
-            }
+        std::uintptr_t resolvedBase = mod_base;
+        std::uintptr_t resolvedEnd  = mod_end_;
+        if (mhw_hook::GetModuleBounds(reinterpret_cast<void*>(mod_base), resolvedBase, resolvedEnd) &&
+            resolvedEnd > resolvedBase) {
+            mod_base_ = resolvedBase;
+            mod_end_  = resolvedEnd;
         }
     }
-
-    void* p = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (p) {
-        base_ = static_cast<std::uint8_t*>(p);
-        cap_  = size;
-        used_ = 0;
-        return true;
-    }
-    return false;
+    return AllocateChunk(chunk_size_);
 }
 
 std::uint8_t* HookArena::Alloc(std::size_t n) {
-    const std::size_t aligned = (used_ + 15U) & ~std::size_t(15U);
-    if (!base_ || aligned + n > cap_) return nullptr;
-    std::uint8_t* p = base_ + aligned;
-    used_ = aligned + n;
+    if (n == 0U) return nullptr;
+    for (Chunk& ch : chunks_) {
+        const std::size_t aligned = (ch.used + 15U) & ~std::size_t(15U);
+        if (ch.base && aligned <= ch.cap && n <= ch.cap - aligned) {
+            std::uint8_t* p = ch.base + aligned;
+            ch.used = aligned + n;
+            return p;
+        }
+    }
+    if (!AllocateChunk(n)) return nullptr;
+    Chunk& ch = chunks_.back();
+    std::uint8_t* p = ch.base;
+    ch.used = n;
     return p;
 }
 
 void HookArena::Shutdown() {
-    if (base_) {
-        VirtualFree(base_, 0, MEM_RELEASE);
-        base_ = nullptr;
-        cap_ = used_ = 0;
+    for (Chunk& ch : chunks_) {
+        if (ch.base) {
+            mhw_hook::ReleaseRegion(reinterpret_cast<std::uintptr_t>(ch.base));
+        }
     }
+    chunks_.clear();
 }
 
 bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, std::uintptr_t site,
@@ -348,14 +449,16 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
         // loading after us can chain cleanly onto our E9, falling back to 14-byte FF 25 -> relay if >2GB away.
         if (std::memcmp(code, expected, copy_len) == 0) {
             std::memcpy(h.orig, code, copy_len);
-            std::uint8_t* tramp = arena.Alloc(copy_len + 14U);
+            const std::size_t trampReserve = copy_len + 32U;
+            std::uint8_t* tramp = arena.Alloc(trampReserve);
             std::uint8_t* relay = arena.Alloc(14U);
             if (!tramp || !relay) {
                 Logf("[HOOK] Arena alloc failed for %s", name);
                 return false;
             }
-            std::memcpy(tramp, h.orig, copy_len);
+            std::size_t emittedLen = copy_len;
             if (rel32Offset != 0U) {
+                std::memcpy(tramp, h.orig, copy_len);
                 std::int32_t displacement;
                 std::memcpy(&displacement, expected + rel32Offset, sizeof(displacement));
                 const auto relocated = static_cast<std::intptr_t>(site) -
@@ -366,10 +469,19 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
                 }
                 displacement = static_cast<std::int32_t>(relocated);
                 std::memcpy(tramp + rel32Offset, &displacement, sizeof(displacement));
+            } else {
+                const std::size_t relocLen = mhw_hook::RelocatePrologueX64(
+                    site, h.orig, copy_len,
+                    reinterpret_cast<std::uintptr_t>(tramp), tramp, trampReserve - 14U);
+                if (relocLen > 0U) {
+                    emittedLen = relocLen;
+                } else {
+                    std::memcpy(tramp, h.orig, copy_len);
+                }
             }
-            EmitAbsJmp(tramp + copy_len, site + copy_len);
+            EmitAbsJmp(tramp + emittedLen, site + copy_len);
             EmitAbsJmp(relay, reinterpret_cast<std::uintptr_t>(detour));
-            FlushInstructionCache(GetCurrentProcess(), tramp, copy_len + 14U);
+            FlushInstructionCache(GetCurrentProcess(), tramp, emittedLen + 14U);
             FlushInstructionCache(GetCurrentProcess(), relay, 14U);
 
             std::uint8_t patch[sizeof(h.orig)] = {};
@@ -390,6 +502,12 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
             h.trampoline = tramp;
             h.relay = relay;
             if (out_orig) *out_orig = tramp;
+
+            if (g_install_batch_active) {
+                StageInstallEntry(h, PendingKind::TrampolineClean, &arena, expected, copy_len,
+                                  detour, out_orig, rel32Offset);
+                return true;
+            }
 
             const WriteExecResult wr = WriteExecMemChecked(site, h.orig, patch, copy_len);
             if (wr == WriteExecResult::ContentChanged) {
@@ -439,6 +557,12 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
             h.relay = relay;
             if (out_orig) *out_orig = tramp;
 
+            if (g_install_batch_active) {
+                StageInstallEntry(h, PendingKind::TrampolineChained, &arena, expected, copy_len,
+                                  detour, out_orig, rel32Offset, "E9", prevTarget);
+                return true;
+            }
+
             const WriteExecResult wr = WriteExecMemChecked(site, h.orig, patch, 5U);
             if (wr == WriteExecResult::ContentChanged) {
                 Logf("[HOOK] Site 0x%llX changed concurrently while chaining E9 %s; retrying (%d/%d)...",
@@ -483,6 +607,12 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
             h.relay = relay;
             if (out_orig) *out_orig = tramp;
 
+            if (g_install_batch_active) {
+                StageInstallEntry(h, PendingKind::TrampolineChained, &arena, expected, copy_len,
+                                  detour, out_orig, rel32Offset, "FF25", prevTarget);
+                return true;
+            }
+
             const WriteExecResult wr = WriteExecMemChecked(site, h.orig, patch, 14U);
             if (wr == WriteExecResult::ContentChanged) {
                 Logf("[HOOK] Site 0x%llX changed concurrently while chaining FF25 %s; retrying (%d/%d)...",
@@ -508,7 +638,11 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
             const std::uintptr_t slotAddr = static_cast<std::uintptr_t>(
                 static_cast<std::intptr_t>(site + 6U) + static_cast<std::intptr_t>(disp32));
             std::uintptr_t prevTarget = 0U;
-            std::memcpy(&prevTarget, reinterpret_cast<const void*>(slotAddr), sizeof(prevTarget));
+            if (!mhw_hook::TryReadPtrSEH(slotAddr, prevTarget) || !mhw_hook::IsCanonicalUserPtr(prevTarget)) {
+                Logf("[HOOK] FF25-rel chain invalid target slot 0x%llX for %s @ 0x%llX",
+                     static_cast<unsigned long long>(slotAddr), name, static_cast<unsigned long long>(site));
+                return false;
+            }
 
             std::uint8_t* tramp = arena.Alloc(14U);
             std::uint8_t* relay = arena.Alloc(14U);
@@ -533,6 +667,12 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
             h.trampoline = tramp;
             h.relay = relay;
             if (out_orig) *out_orig = tramp;
+
+            if (g_install_batch_active) {
+                StageInstallEntry(h, PendingKind::TrampolineChained, &arena, expected, copy_len,
+                                  detour, out_orig, rel32Offset, "FF25-rel", prevTarget);
+                return true;
+            }
 
             const WriteExecResult wr = WriteExecMemChecked(site, h.orig, patch, 6U);
             if (wr == WriteExecResult::ContentChanged) {
@@ -563,14 +703,14 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
                 return false;
             }
             std::uintptr_t prevTarget = 0U;
-            std::memcpy(&prevTarget, reinterpret_cast<const void*>(slotAddr), sizeof(prevTarget));
-            if (!prevTarget) {
-                Logf("[HOOK] FF2425 chain null target for %s @ 0x%llX",
-                     name, static_cast<unsigned long long>(site));
+            if (!mhw_hook::TryReadPtrSEH(slotAddr, prevTarget) || !mhw_hook::IsCanonicalUserPtr(prevTarget)) {
+                Logf("[HOOK] FF2425 chain invalid target slot 0x%llX for %s @ 0x%llX",
+                     static_cast<unsigned long long>(slotAddr), name, static_cast<unsigned long long>(site));
                 return false;
             }
             const ChainAttempt res = TryChainRel32OverExternal(
-                arena, h, name, site, 7U, prevTarget, detour, out_orig, "FF2425");
+                arena, h, name, site, 7U, prevTarget, detour, out_orig, "FF2425",
+                expected, copy_len, rel32Offset);
             if (res == ChainAttempt::Ok) return true;
             if (res == ChainAttempt::Retry) continue;
             return false;
@@ -587,7 +727,8 @@ bool InstallTrampolineHook(HookArena& arena, InlineHook& h, const char* name, st
                 return false;
             }
             const ChainAttempt res = TryChainRel32OverExternal(
-                arena, h, name, site, 12U, prevTarget, detour, out_orig, "MOVRAX");
+                arena, h, name, site, 12U, prevTarget, detour, out_orig, "MOVRAX",
+                expected, copy_len, rel32Offset);
             if (res == ChainAttempt::Ok) return true;
             if (res == ChainAttempt::Retry) continue;
             return false;
@@ -636,6 +777,11 @@ bool InstallDirectReplaceHook(InlineHook& h, const char* name, std::uintptr_t si
     std::memcpy(h.written, patch, kDirectPatchLen);
     h.patch_len = kDirectPatchLen;
 
+    if (g_install_batch_active) {
+        StageInstallEntry(h, PendingKind::DirectReplace, nullptr, expected, verify_len, detour, nullptr, 0U);
+        return true;
+    }
+
     const WriteExecResult wr = WriteExecMemChecked(site, h.orig, patch, kDirectPatchLen);
     if (wr != WriteExecResult::Ok) {
         h.patch_len = 0U;
@@ -669,10 +815,7 @@ static bool InstallCallSiteHook(HookArena& arena, InlineHook& h, const char* nam
     std::memset(patch, 0x90, length);
     patch[0] = opcode;
     std::memcpy(patch + 1, &displacement, sizeof(displacement));
-    if (WriteExecMemChecked(site, expected, patch, length) != WriteExecResult::Ok) {
-        Logf("[HOOK] Could not patch the rel32 dispatch for %s", name);
-        return false;
-    }
+
     h.name = name;
     h.site = site;
     h.patch_len = length;
@@ -680,6 +823,20 @@ static bool InstallCallSiteHook(HookArena& arena, InlineHook& h, const char* nam
     std::memcpy(h.orig, expected, length);
     std::memcpy(h.written, patch, length);
     h.trampoline = original;
+    h.installed = false;
+
+    if (g_install_batch_active) {
+        StageInstallEntry(h, PendingKind::CallSite, &arena, expected, length, detour, nullptr, 0U);
+        return true;
+    }
+
+    if (WriteExecMemChecked(site, expected, patch, length) != WriteExecResult::Ok) {
+        h.patch_len = 0U;
+        h.relay = nullptr;
+        h.trampoline = nullptr;
+        Logf("[HOOK] Could not patch the rel32 dispatch for %s", name);
+        return false;
+    }
     h.installed = true;
     Logf("[HOOK] Installed rel32 dispatch %s @ 0x%llX", name, static_cast<unsigned long long>(site));
     return true;
@@ -772,6 +929,11 @@ bool RemoveHook(InlineHook& h) {
         return false;
     }
 
+    if (g_remove_batch_active) {
+        g_pending_removes.push_back(PendingRemove{&h, BatchPatchState::Pending});
+        return true;
+    }
+
     const WriteExecResult wr = WriteExecMemChecked(h.site, h.written, h.orig, h.patch_len);
     if (wr == WriteExecResult::Ok) {
         h.installed = false;
@@ -799,6 +961,375 @@ bool RemoveHook(InlineHook& h) {
     Logf("[HOOK] WriteExecMem failed removing %s @ 0x%llX",
          h.name ? h.name : "<unnamed>", static_cast<unsigned long long>(h.site));
     return false;
+}
+
+void BeginHookInstallBatch() {
+    g_pending_installs.clear();
+    g_pending_installs.reserve(1024U);
+    g_install_batch_start_ms = GetTickCount64();
+    g_install_batch_active = true;
+}
+
+void AbortHookInstallBatch() {
+    g_install_batch_active = false;
+    for (auto& entry : g_pending_installs) {
+        if (entry.hook && !entry.hook->installed) {
+            entry.hook->patch_len = 0U;
+            entry.hook->trampoline = nullptr;
+            entry.hook->relay = nullptr;
+            if (entry.out_orig) *entry.out_orig = nullptr;
+        }
+    }
+    g_pending_installs.clear();
+}
+
+bool CommitHookInstallBatch() {
+    g_install_batch_active = false;
+    if (g_pending_installs.empty()) {
+        return true;
+    }
+
+    const ULONGLONG commitStartMs = GetTickCount64();
+    const ULONGLONG stageMs = commitStartMs - g_install_batch_start_ms;
+
+    // Sort by virtual address before suspending threads so VirtualProtect can coalesce
+    // hooks sharing the same 4 KB page with zero heap allocations inside the suspended window.
+    std::vector<std::size_t> order(g_pending_installs.size());
+    for (std::size_t i = 0U; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [](std::size_t a, std::size_t b) {
+        return g_pending_installs[a].hook->site < g_pending_installs[b].hook->site;
+    });
+
+    constexpr int kMaxAttempts = 16;
+    std::size_t ripRetries = 0U;
+
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        std::size_t ripConflictCount = 0U;
+        bool wroteAny = false;
+        {
+            ScopedSuspendOtherThreads suspender;
+            const bool suspended = suspender.SuspendAll();
+            const bool ripsOk = !suspended || suspender.CaptureRips();
+
+            if (!ripsOk) {
+                for (std::size_t idx : order) {
+                    auto& e = g_pending_installs[idx];
+                    if (e.state == BatchPatchState::Pending || e.state == BatchPatchState::RipConflict) {
+                        e.state = BatchPatchState::RipConflict;
+                        ++ripConflictCount;
+                    }
+                }
+            } else {
+                // Pass 1: check RIP conflicts and concurrent modifications before changing page protections.
+                for (std::size_t idx : order) {
+                    auto& e = g_pending_installs[idx];
+                    if (e.state != BatchPatchState::Pending && e.state != BatchPatchState::RipConflict) {
+                        continue;
+                    }
+                    InlineHook& h = *e.hook;
+                    if (suspended && suspender.HasCapturedRipInRange(h.site, h.patch_len)) {
+                        e.state = BatchPatchState::RipConflict;
+                        ++ripConflictCount;
+                        continue;
+                    }
+                    if (std::memcmp(reinterpret_cast<const void*>(h.site), h.orig, h.patch_len) != 0) {
+                        e.state = BatchPatchState::ContentChanged;
+                        continue;
+                    }
+                    e.state = BatchPatchState::Pending;
+                }
+
+                // Pass 2: write all ready patches in ascending address order with page-coalesced VirtualProtect.
+                std::uintptr_t curStart = 0U;
+                std::uintptr_t curEnd = 0U;
+                DWORD curOldProt = 0U;
+
+                for (std::size_t idx : order) {
+                    auto& e = g_pending_installs[idx];
+                    if (e.state != BatchPatchState::Pending) {
+                        continue;
+                    }
+                    InlineHook& h = *e.hook;
+                    const std::uintptr_t pStart = h.site & ~std::uintptr_t(0xFFFU);
+                    const std::uintptr_t pEnd = ((h.site + h.patch_len - 1U) & ~std::uintptr_t(0xFFFU)) + 0x1000U;
+
+                    if (curStart != 0U && (pStart < curStart || pEnd > curEnd)) {
+                        DWORD dummy = 0U;
+                        VirtualProtect(reinterpret_cast<void*>(curStart), curEnd - curStart, curOldProt, &dummy);
+                        curStart = 0U;
+                        curEnd = 0U;
+                    }
+                    if (curStart == 0U) {
+                        if (!VirtualProtect(reinterpret_cast<void*>(pStart), pEnd - pStart,
+                                            PAGE_EXECUTE_READWRITE, &curOldProt)) {
+                            e.state = BatchPatchState::Failed;
+                            continue;
+                        }
+                        curStart = pStart;
+                        curEnd = pEnd;
+                    }
+
+                    std::memcpy(reinterpret_cast<void*>(h.site), h.written, h.patch_len);
+                    h.installed = true;
+                    e.state = BatchPatchState::Committed;
+                    wroteAny = true;
+                }
+
+                if (curStart != 0U) {
+                    DWORD dummy = 0U;
+                    VirtualProtect(reinterpret_cast<void*>(curStart), curEnd - curStart, curOldProt, &dummy);
+                }
+                if (wroteAny) {
+                    FlushInstructionCache(GetCurrentProcess(), nullptr, 0U);
+                }
+            }
+        }
+
+        if (ripConflictCount == 0U) {
+            break;
+        }
+        ++ripRetries;
+        SwitchToThread();
+    }
+
+    // Threads are now resumed; handle any rare concurrent changes, failures, and logging.
+    bool allOk = true;
+    std::size_t cleanCount = 0U;
+    std::size_t chainedCount = 0U;
+    std::size_t directCount = 0U;
+    std::size_t callsiteCount = 0U;
+    std::size_t contentRetries = 0U;
+
+    for (auto& e : g_pending_installs) {
+        InlineHook& h = *e.hook;
+        if (e.state == BatchPatchState::Committed) {
+            switch (e.kind) {
+            case PendingKind::TrampolineClean:
+                ++cleanCount;
+                break;
+            case PendingKind::TrampolineChained:
+                ++chainedCount;
+                Logf("[HOOK] Chained %s @ 0x%llX (%s -> 0x%llX)",
+                     h.name ? h.name : "<unnamed>",
+                     static_cast<unsigned long long>(h.site),
+                     e.chain_tag ? e.chain_tag : "ext",
+                     static_cast<unsigned long long>(e.chain_target));
+                break;
+            case PendingKind::DirectReplace:
+                ++directCount;
+                break;
+            case PendingKind::CallSite:
+                ++callsiteCount;
+                break;
+            }
+            continue;
+        }
+
+        if (e.state == BatchPatchState::ContentChanged &&
+            (e.kind == PendingKind::TrampolineClean || e.kind == PendingKind::TrampolineChained) &&
+            e.arena && e.expected_orig && e.detour) {
+            ++contentRetries;
+            Logf("[HOOK] Site 0x%llX changed concurrently during batch for %s; re-chaining...",
+                 static_cast<unsigned long long>(h.site), h.name ? h.name : "<unnamed>");
+            if (InstallTrampolineHook(*e.arena, h, h.name, h.site, e.expected_orig, e.copy_len,
+                                      e.detour, e.out_orig, e.rel32_offset)) {
+                e.state = BatchPatchState::Committed;
+                ++chainedCount;
+                continue;
+            }
+            e.state = BatchPatchState::Failed;
+        }
+
+        allOk = false;
+        if (e.state == BatchPatchState::RipConflict) {
+            Logf("[HOOK] Batch WriteExecMem aborted after %d RIP-conflict retries for %s @ 0x%llX (len=%zu)",
+                 kMaxAttempts, h.name ? h.name : "<unnamed>",
+                 static_cast<unsigned long long>(h.site), h.patch_len);
+        } else if (e.state == BatchPatchState::ContentChanged) {
+            Logf("[HOOK] Batch WriteExecMem detected concurrent modification for %s @ 0x%llX",
+                 h.name ? h.name : "<unnamed>", static_cast<unsigned long long>(h.site));
+        } else {
+            Logf("[HOOK] Batch WriteExecMem failed for %s @ 0x%llX",
+                 h.name ? h.name : "<unnamed>", static_cast<unsigned long long>(h.site));
+        }
+
+        if (!h.installed) {
+            h.patch_len = 0U;
+            h.trampoline = nullptr;
+            h.relay = nullptr;
+            if (e.out_orig) *e.out_orig = nullptr;
+        }
+    }
+
+    const ULONGLONG nowMs = GetTickCount64();
+    const ULONGLONG commitMs = nowMs - commitStartMs;
+    const ULONGLONG totalMs = nowMs - g_install_batch_start_ms;
+    const std::size_t committedTotal = cleanCount + chainedCount + directCount + callsiteCount;
+
+    Logf("[HOOK] Batch installed %zu/%zu hooks in %llu ms (stage=%llu ms, commit=%llu ms, clean=%zu, chained=%zu, direct=%zu, callsite=%zu, ripRetries=%zu, contentRetries=%zu)",
+         committedTotal, g_pending_installs.size(),
+         static_cast<unsigned long long>(totalMs),
+         static_cast<unsigned long long>(stageMs),
+         static_cast<unsigned long long>(commitMs),
+         cleanCount, chainedCount, directCount, callsiteCount,
+         ripRetries, contentRetries);
+
+    g_pending_installs.clear();
+    return allOk;
+}
+
+void BeginHookRemoveBatch() {
+    g_pending_removes.clear();
+    g_pending_removes.reserve(1024U);
+    g_remove_batch_start_ms = GetTickCount64();
+    g_remove_batch_active = true;
+}
+
+bool CommitHookRemoveBatch() {
+    g_remove_batch_active = false;
+    if (g_pending_removes.empty()) {
+        return true;
+    }
+
+    std::vector<std::size_t> order(g_pending_removes.size());
+    for (std::size_t i = 0U; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [](std::size_t a, std::size_t b) {
+        return g_pending_removes[a].hook->site < g_pending_removes[b].hook->site;
+    });
+
+    constexpr int kMaxAttempts = 16;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        std::size_t ripConflictCount = 0U;
+        bool wroteAny = false;
+        {
+            ScopedSuspendOtherThreads suspender;
+            const bool suspended = suspender.SuspendAll();
+            const bool ripsOk = !suspended || suspender.CaptureRips();
+
+            if (!ripsOk) {
+                for (std::size_t idx : order) {
+                    auto& e = g_pending_removes[idx];
+                    if (e.state == BatchPatchState::Pending || e.state == BatchPatchState::RipConflict) {
+                        e.state = BatchPatchState::RipConflict;
+                        ++ripConflictCount;
+                    }
+                }
+            } else {
+                for (std::size_t idx : order) {
+                    auto& e = g_pending_removes[idx];
+                    if (e.state != BatchPatchState::Pending && e.state != BatchPatchState::RipConflict) {
+                        continue;
+                    }
+                    InlineHook& h = *e.hook;
+                    if (!h.installed) {
+                        e.state = BatchPatchState::Committed;
+                        continue;
+                    }
+                    if (suspended && suspender.HasCapturedRipInRange(h.site, h.patch_len)) {
+                        e.state = BatchPatchState::RipConflict;
+                        ++ripConflictCount;
+                        continue;
+                    }
+                    if (std::memcmp(reinterpret_cast<const void*>(h.site), h.written, h.patch_len) != 0) {
+                        e.state = BatchPatchState::ContentChanged;
+                        continue;
+                    }
+                    e.state = BatchPatchState::Pending;
+                }
+
+                std::uintptr_t curStart = 0U;
+                std::uintptr_t curEnd = 0U;
+                DWORD curOldProt = 0U;
+
+                for (std::size_t idx : order) {
+                    auto& e = g_pending_removes[idx];
+                    if (e.state != BatchPatchState::Pending) {
+                        continue;
+                    }
+                    InlineHook& h = *e.hook;
+                    const std::uintptr_t pStart = h.site & ~std::uintptr_t(0xFFFU);
+                    const std::uintptr_t pEnd = ((h.site + h.patch_len - 1U) & ~std::uintptr_t(0xFFFU)) + 0x1000U;
+
+                    if (curStart != 0U && (pStart < curStart || pEnd > curEnd)) {
+                        DWORD dummy = 0U;
+                        VirtualProtect(reinterpret_cast<void*>(curStart), curEnd - curStart, curOldProt, &dummy);
+                        curStart = 0U;
+                        curEnd = 0U;
+                    }
+                    if (curStart == 0U) {
+                        if (!VirtualProtect(reinterpret_cast<void*>(pStart), pEnd - pStart,
+                                            PAGE_EXECUTE_READWRITE, &curOldProt)) {
+                            e.state = BatchPatchState::Failed;
+                            continue;
+                        }
+                        curStart = pStart;
+                        curEnd = pEnd;
+                    }
+
+                    std::memcpy(reinterpret_cast<void*>(h.site), h.orig, h.patch_len);
+                    h.installed = false;
+                    e.state = BatchPatchState::Committed;
+                    wroteAny = true;
+                }
+
+                if (curStart != 0U) {
+                    DWORD dummy = 0U;
+                    VirtualProtect(reinterpret_cast<void*>(curStart), curEnd - curStart, curOldProt, &dummy);
+                }
+                if (wroteAny) {
+                    FlushInstructionCache(GetCurrentProcess(), nullptr, 0U);
+                }
+            }
+        }
+
+        if (ripConflictCount == 0U) {
+            break;
+        }
+        SwitchToThread();
+    }
+
+    bool allRestored = true;
+    std::size_t restoredCount = 0U;
+    std::size_t bypassedCount = 0U;
+    for (auto& e : g_pending_removes) {
+        InlineHook& h = *e.hook;
+        if (e.state == BatchPatchState::Committed) {
+            ++restoredCount;
+            continue;
+        }
+        if (e.state == BatchPatchState::ContentChanged) {
+            allRestored = false;
+            if (h.relay && h.trampoline) {
+                std::uint8_t bypass[14] = {};
+                EmitAbsJmp(bypass, reinterpret_cast<std::uintptr_t>(h.trampoline));
+                if (WriteExecMem(reinterpret_cast<std::uintptr_t>(h.relay), bypass, sizeof(bypass))) {
+                    h.installed = false;
+                    ++bypassedCount;
+                    Logf("[HOOK] Bypassed externally-chained %s @ 0x%llX via relay (keeping arena mapped).",
+                         h.name ? h.name : "<unnamed>", static_cast<unsigned long long>(h.site));
+                    continue;
+                }
+            }
+            Logf("[HOOK] Skipped restoring externally-modified %s @ 0x%llX (keeping arena mapped).",
+                 h.name ? h.name : "<unnamed>", static_cast<unsigned long long>(h.site));
+            continue;
+        }
+        allRestored = false;
+        Logf("[HOOK] Batch WriteExecMem failed removing %s @ 0x%llX",
+             h.name ? h.name : "<unnamed>", static_cast<unsigned long long>(h.site));
+    }
+
+    const ULONGLONG elapsedMs = GetTickCount64() - g_remove_batch_start_ms;
+    Logf("[HOOK] Batch removed %zu/%zu hooks in %llu ms (bypassed=%zu)",
+         restoredCount, g_pending_removes.size(),
+         static_cast<unsigned long long>(elapsedMs), bypassedCount);
+
+    g_pending_removes.clear();
+    return allRestored;
 }
 
 } // namespace mhw_ally

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace mhw_ally {
 
@@ -47,9 +48,18 @@ public:
     void Shutdown();
 
 private:
-    std::uint8_t* base_ = nullptr;
-    std::size_t   cap_  = 0;
-    std::size_t   used_ = 0;
+    struct Chunk {
+        std::uint8_t* base = nullptr;
+        std::size_t   cap  = 0;
+        std::size_t   used = 0;
+    };
+
+    bool AllocateChunk(std::size_t min_size);
+
+    std::uintptr_t     mod_base_   = 0;
+    std::uintptr_t     mod_end_    = 0;
+    std::size_t        chunk_size_ = 0x20000;
+    std::vector<Chunk> chunks_;
 };
 
 struct InlineHook {
@@ -99,5 +109,14 @@ bool InstallDrawDispatchHook(HookArena& arena, InlineHook& h, const char* name, 
 // Returns false if another plugin chained on top of this hook (bypassed via relay) or
 // restore failed; callers must keep HookArena mapped whenever any RemoveHook returns false.
 bool RemoveHook(InlineHook& h);
+
+// Batched atomic install/remove API: stages all hook patches before suspending sibling
+// threads once, committing all non-conflicting patches in a single stop-the-world pass.
+void BeginHookInstallBatch();
+bool CommitHookInstallBatch();
+void AbortHookInstallBatch();
+
+void BeginHookRemoveBatch();
+bool CommitHookRemoveBatch();
 
 } // namespace mhw_ally

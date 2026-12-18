@@ -2403,9 +2403,9 @@ EXPECTED_DATA_REFERENCES = {
     "kRvaVftMsgQuestExit47": (0x1B6DE5D, None),
     "kRvaDataKbPadActionMap": (0x0485CF9, None),
     "kRvaDataKbPadActionMapCount": (0x0485CEA, None),
-    "kRvaDtiPlMaster": (0x11971D0, "MtDTI_144f9f158"),
+    "kRvaDtiPlMaster": (0x11971D0, ("cHumanControllerPlMaster::DTI::Instance", "MtDTI_144f9f158")),
     "kRvaDtiUHumanClaw": (0x0AD9AC0, "uHumanClaw::DTI::Instance"),
-    "kRvaDtiUWeaponMain": (0x2117030, "PTR_PTR_145031bb0"),
+    "kRvaDtiUWeaponMain": (0x2117030, ("uWeaponMain::DTI::Instance", "PTR_PTR_145031bb0")),
     "kRvaDtiUWp10Insect": (0x213BA00, "uWp10Insect::DTI::Instance"),
     "kRvaDtiUShellBase": (0x207E230, "uShellBase::DTI::Instance"),
     "kRvaDtiUGimmick": (0x1FC2DC, "uGimmick::DTI::Instance"),
@@ -3008,8 +3008,14 @@ def verify_optional_mhw_db(text_bin_path: str, data: bytes, non_code: dict[str, 
                 ok = False
 
         for constant, (_, symbol) in EXPECTED_DATA_REFERENCES.items():
-            if symbol and not cur.execute("SELECT 1 FROM data WHERE addr = ? AND name = ?",
-                                          (IMAGE_BASE + non_code.get(constant, 0), symbol)).fetchone():
+            if not symbol:
+                continue
+            allowed = (symbol,) if isinstance(symbol, str) else tuple(symbol)
+            placeholders = ",".join("?" for _ in allowed)
+            if not cur.execute(
+                f"SELECT 1 FROM data WHERE addr = ? AND name IN ({placeholders})",
+                (IMAGE_BASE + non_code.get(constant, 0), *allowed),
+            ).fetchone():
                 print(f"[FAIL] mhw.db: {constant} is not {symbol}")
                 ok = False
 

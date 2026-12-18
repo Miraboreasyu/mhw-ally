@@ -142,6 +142,7 @@ void PatchLiveCameraColGeoms(LocalPlayerContext& ctx, void* objColl) {
 }
 
 bool RemoveAllHooksInternal() {
+    BeginHookRemoveBatch();
     bool allRestored = true;
     allRestored = RemoveInteractWorldHooks() && allRestored;
     allRestored = RemoveRenderFadeHooks() && allRestored;
@@ -150,15 +151,16 @@ bool RemoveAllHooksInternal() {
     allRestored = RemoveInputHooks() && allRestored;
     allRestored = RemoveWeaponsCombatHooks() && allRestored;
     allRestored = RemovePlayerHooks() && allRestored;
+    allRestored = CommitHookRemoveBatch() && allRestored;
     return allRestored;
 }
 
 void WaitForGameCodeReady() {
-    for (int i = 0; i < 600; ++i) {
+    for (int i = 0; i < 6000; ++i) {
         if (IsPlayerCodeReady()) {
             return;
         }
-        Sleep(100);
+        Sleep(10);
     }
     Logf("[INIT] Timed out waiting for game code unpack; proceeding to prologue verification.");
 }
@@ -173,6 +175,7 @@ bool InstallAllHooks() {
         return false;
     }
 
+    BeginHookInstallBatch();
     bool ok = true;
     ok = ok && InstallPlayerHooks(g_arena);
     ok = ok && InstallWeaponsCombatHooks(g_arena);
@@ -181,6 +184,12 @@ bool InstallAllHooks() {
     ok = ok && InstallCameraAudioHooks(g_arena);
     ok = ok && InstallRenderFadeHooks(g_arena);
     ok = ok && InstallInteractWorldHooks(g_arena);
+
+    if (ok) {
+        ok = CommitHookInstallBatch();
+    } else {
+        AbortHookInstallBatch();
+    }
 
     if (!ok) {
         const bool allRestored = RemoveAllHooksInternal();
